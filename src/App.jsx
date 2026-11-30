@@ -189,6 +189,9 @@ function WaterSupplyPanel({ session, businessId, isAdmin, canAdd, canEdit, canDe
   const [companyBillNo, setCompanyBillNo] = useState('');
   const [companyRemarks, setCompanyRemarks] = useState('');
   const [editingDelivery, setEditingDelivery] = useState(null);
+  // Company delivery history edits are performed directly inside the selected table row.
+  const [editingDeliveryRowId, setEditingDeliveryRowId] = useState(null);
+  const [editingDeliveryRowDraft, setEditingDeliveryRowDraft] = useState(null);
   const [companyPayDate, setCompanyPayDate] = useState(today);
   const [companyPayAmount, setCompanyPayAmount] = useState('');
   const [companyPayRemarks, setCompanyPayRemarks] = useState('');
@@ -334,16 +337,63 @@ function WaterSupplyPanel({ session, businessId, isAdmin, canAdd, canEdit, canDe
   }
   function startEditDelivery(row) {
     if (!isAdmin) return alert('Company delivery edit sirf Admin kar sakta hai.');
-    setEditingDelivery(row);
-    setDeliveryDate(row.delivery_date || today);
-    setDeliveryType(row.delivery_type || 'weekly');
-    setDeliveryBottles(String(row.bottles_received ?? ''));
-    setCompanyRate(String(row.company_rate ?? '2'));
-    setCompanyPaymentType(row.payment_mode === 'Cash' ? 'Cash' : 'Credit');
-    setCompanyPaidNow(String(row.paid_amount ?? 0));
-    setCompanyBillNo(row.bill_no || '');
-    setCompanyRemarks(row.remarks || '');
-    window.scrollTo({top:0,behavior:'smooth'});
+    setEditingDeliveryRowId(String(row.id));
+    setEditingDeliveryRowDraft({
+      id: row.id,
+      delivery_date: row.delivery_date || today,
+      delivery_type: row.delivery_type || 'weekly',
+      bottles_received: String(row.bottles_received ?? ''),
+      company_rate: String(row.company_rate ?? '2'),
+      payment_mode: row.payment_mode === 'Cash' ? 'Cash' : 'Credit',
+      paid_amount: String(row.paid_amount ?? 0),
+      bill_no: row.bill_no || '',
+      remarks: row.remarks || ''
+    });
+  }
+  function cancelEditDeliveryRow() {
+    setEditingDeliveryRowId(null);
+    setEditingDeliveryRowDraft(null);
+  }
+  async function saveDeliveryRowEdit() {
+    if (!isAdmin || !editingDeliveryRowDraft) return;
+    const row = editingDeliveryRowDraft;
+    const qty = Number(row.bottles_received);
+    const rateValue = row.delivery_type === 'opening' ? 0 : Number(row.company_rate);
+    const bill = row.delivery_type === 'opening' ? 0 : qty * rateValue;
+    const paid = row.delivery_type === 'opening' ? 0 : Number(row.paid_amount || 0);
+    if (!row.delivery_date || !Number.isInteger(qty) || qty < 0 ||
+        (row.delivery_type === 'weekly' && qty <= 0) ||
+        (row.delivery_type === 'weekly' && !(rateValue > 0)) ||
+        !Number.isFinite(paid) || paid < 0 || paid > bill) {
+      return alert('Date, bottles, company rate aur paid amount check karein. Paid amount bill se zyada nahi ho sakta.');
+    }
+    const payload = {
+      delivery_date: row.delivery_date,
+      delivery_type: row.delivery_type,
+      bottles_received: qty,
+      company_rate: rateValue,
+      bill_amount: bill,
+      paid_amount: paid,
+      payment_mode: row.delivery_type === 'opening' ? 'Credit' : row.payment_mode,
+      bill_no: String(row.bill_no || '').trim(),
+      remarks: String(row.remarks || '').trim()
+    };
+    try {
+      const { data, error } = await supabase
+        .from('water_company_deliveries')
+        .update(payload)
+        .eq('id', row.id)
+        .eq('business_id', Number(businessId))
+        .select('id')
+        .maybeSingle();
+      if (error) return alert('Company delivery update nahi hui: ' + error.message);
+      if (!data) return alert('Record update nahi hua. Mumkin hai business ID ya Supabase UPDATE permission ka masla ho. Record ko change nahi samjha gaya; RLS policy check karni hogi.');
+      cancelEditDeliveryRow();
+      await refresh();
+      alert('Company delivery ka record isi row se successfully update ho gaya.');
+    } catch (e) {
+      alert('Company delivery update mein error: ' + (e?.message || String(e)));
+    }
   }
   function cancelEditDelivery() {
     setEditingDelivery(null); setDeliveryDate(today); setDeliveryType('weekly');
@@ -434,7 +484,7 @@ function WaterSupplyPanel({ session, businessId, isAdmin, canAdd, canEdit, canDe
       <div style={{...panelCard,background:'#eff6ff'}}><h3 style={{marginTop:0}}>Company Stock & Account Summary</h3><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:10}}><div><small>Total Stock Received</small><h2>{totalStockIn} Bottles</h2></div><div><small>Total Bottles Sold</small><h2>{totalStockOut} Bottles</h2></div><div><small>Available Stock</small><h2 style={{color:currentStock<0?'#b91c1c':'#047857'}}>{currentStock} Bottles</h2></div><div><small>Total Company Bill</small><h2>{fmt(companyBillTotal)}</h2></div><div><small>Total Paid</small><h2 style={{color:'#047857'}}>{fmt(companyPaidAtDelivery+companyPaidLater)}</h2></div><div><small>Company Outstanding</small><h2 style={{color:'#b91c1c'}}>{fmt(companyOutstanding)}</h2></div></div></div>
       {isAdmin&&<form onSubmit={addDelivery} style={panelCard}><h3 style={{marginTop:0}}>{editingDelivery?'✏️ Edit Company Delivery / Stock Record':'＋ Add Weekly Company Delivery / Opening Stock'}</h3><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:10}}><label>Entry Type<select style={input} value={deliveryType} onChange={e=>setDeliveryType(e.target.value)}><option value="weekly">Weekly Company Delivery</option><option value="opening">Opening Stock (existing bottles)</option></select></label><label>Delivery Date<input type="date" style={input} value={deliveryDate} onChange={e=>setDeliveryDate(e.target.value)} required/></label><label>Bottles Received<input type="number" min={deliveryType==='opening'?0:1} step="1" style={input} value={deliveryBottles} onChange={e=>setDeliveryBottles(e.target.value)} required/></label><label>Company Rate / Bottle (AED)<input type="number" min="0.01" step="0.01" style={input} value={companyRate} onChange={e=>setCompanyRate(e.target.value)} disabled={deliveryType==='opening'} required={deliveryType==='weekly'}/></label><label>Payment Type<select style={input} value={companyPaymentType} disabled={deliveryType==='opening'} onChange={e=>{setCompanyPaymentType(e.target.value);if(e.target.value==='Cash')setCompanyPaidNow('')}}><option value="Cash">Cash</option><option value="Credit">Credit</option></select></label><label>Paid Now (AED)<input type="number" min="0" step="0.01" style={input} value={companyPaidNow} disabled={deliveryType==='opening'} onChange={e=>setCompanyPaidNow(e.target.value)} placeholder={companyPaymentType==='Cash'?'Full bill by default':'0 = full credit'}/></label><label>Bill / Invoice No.<input style={input} value={companyBillNo} onChange={e=>setCompanyBillNo(e.target.value)}/></label><label>Remarks<input style={input} value={companyRemarks} onChange={e=>setCompanyRemarks(e.target.value)}/></label></div><div style={{marginTop:10,fontWeight:800}}>Company Bill: {fmt(deliveryType==='opening'?0:Number(deliveryBottles||0)*Number(companyRate||0))} · Unpaid: {fmt(deliveryType==='opening'?0:Math.max(0,Number(deliveryBottles||0)*Number(companyRate||0)-(companyPaymentType==='Cash'?(companyPaidNow===''?Number(deliveryBottles||0)*Number(companyRate||0):Number(companyPaidNow)):Number(companyPaidNow||0))))}</div><button style={{...btn,marginTop:10}}>{editingDelivery?'Update Company Delivery':'Save Company Delivery & Add Stock'}</button>{editingDelivery&&<button type="button" onClick={cancelEditDelivery} style={{...btn,marginTop:10,marginLeft:8,background:'#64748b'}}>Cancel Edit</button>}</form>}
       {isAdmin&&<form onSubmit={addCompanyPayment} style={panelCard}><h3 style={{marginTop:0}}>{editingCompanyPayment?'✏️ Edit Company Payment':'Pay Company Outstanding Bill'}</h3><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(160px,1fr))',gap:10}}><label>Payment Date<input type="date" style={input} value={companyPayDate} onChange={e=>setCompanyPayDate(e.target.value)}/></label><label>Payment Amount<input type="number" min="0.01" step="0.01" style={input} value={companyPayAmount} onChange={e=>setCompanyPayAmount(e.target.value)} required/></label><label>Remarks / Bill Reference<input style={input} value={companyPayRemarks} onChange={e=>setCompanyPayRemarks(e.target.value)}/></label></div><div style={{marginTop:8}}>Current Company Outstanding: <b>{fmt(companyOutstanding)}</b></div><button style={{...btn,marginTop:10}}>{editingCompanyPayment?'Update Company Payment':'Save Company Payment'}</button>{editingCompanyPayment&&<button type="button" onClick={()=>{setEditingCompanyPayment(null);setCompanyPayAmount('');setCompanyPayRemarks('');setCompanyPayDate(today)}} style={{...btn,marginTop:10,marginLeft:8,background:'#64748b'}}>Cancel Edit</button>}</form>}
-      <div style={panelCard}><h3 style={{marginTop:0}}>Company Delivery History</h3><div style={{overflowX:'auto'}}><table style={tableStyle}><thead><tr>{['Date','Entry Type','Bottles In','Rate','Bill','Paid at Delivery','Payment Type','Bill No.','Unpaid','Action'].map(x=><th key={x} style={thStyle}>{x}</th>)}</tr></thead><tbody>{deliveries.map(d=><tr key={d.id}><td style={tdStyle}>{d.delivery_date}</td><td style={tdStyle}>{d.delivery_type==='opening'?'Opening Stock':'Weekly Delivery'}</td><td style={tdStyle}>{d.bottles_received}</td><td style={tdStyle}>{fmt(d.company_rate)}</td><td style={tdStyle}>{fmt(d.bill_amount)}</td><td style={tdStyle}>{fmt(d.paid_amount)}</td><td style={tdStyle}>{d.payment_mode}</td><td style={tdStyle}>{d.bill_no||'—'}</td><td style={tdStyle}>{fmt(Number(d.bill_amount)-Number(d.paid_amount))}</td><td style={tdStyle}>{isAdmin&&<button type="button" onClick={()=>startEditDelivery(d)} style={{...btn,padding:'6px 10px'}}>Edit</button>}</td></tr>)}{!deliveries.length&&<tr><td colSpan="10" style={tdStyle}>Abhi company delivery record nahi.</td></tr>}</tbody></table></div></div>
+      <div style={panelCard}><h3 style={{marginTop:0}}>Company Delivery History</h3><div style={{overflowX:'auto'}}><table style={tableStyle}><thead><tr>{['Date','Entry Type','Bottles In','Rate','Bill','Paid at Delivery','Payment Type','Bill No.','Unpaid','Remarks','Action'].map(x=><th key={x} style={thStyle}>{x}</th>)}</tr></thead><tbody>{deliveries.map(d=>{const editing=String(editingDeliveryRowId)===String(d.id);const draft=editing?editingDeliveryRowDraft:null;const cellInput={...input,minWidth:85,padding:7};const setDraft=(key,value)=>setEditingDeliveryRowDraft(v=>({...v,[key]:value}));const draftQty=Number(draft?.bottles_received||0);const draftRate=draft?.delivery_type==='opening'?0:Number(draft?.company_rate||0);const draftBill=draft?.delivery_type==='opening'?0:draftQty*draftRate;return <tr key={d.id} style={editing?{background:'#eff6ff'}:{}}><td style={tdStyle}>{editing?<input type="date" style={cellInput} value={draft.delivery_date} onChange={e=>setDraft('delivery_date',e.target.value)}/>:d.delivery_date}</td><td style={tdStyle}>{editing?<select style={cellInput} value={draft.delivery_type} onChange={e=>setDraft('delivery_type',e.target.value)}><option value="weekly">Weekly Delivery</option><option value="opening">Opening Stock</option></select>:(d.delivery_type==='opening'?'Opening Stock':'Weekly Delivery')}</td><td style={tdStyle}>{editing?<input type="number" min={draft.delivery_type==='opening'?0:1} step="1" style={cellInput} value={draft.bottles_received} onChange={e=>setDraft('bottles_received',e.target.value)}/>:d.bottles_received}</td><td style={tdStyle}>{editing?<input type="number" min="0" step="0.01" disabled={draft.delivery_type==='opening'} style={cellInput} value={draft.company_rate} onChange={e=>setDraft('company_rate',e.target.value)}/>:fmt(d.company_rate)}</td><td style={tdStyle}>{editing?fmt(draftBill):fmt(d.bill_amount)}</td><td style={tdStyle}>{editing?<input type="number" min="0" step="0.01" disabled={draft.delivery_type==='opening'} style={cellInput} value={draft.paid_amount} onChange={e=>setDraft('paid_amount',e.target.value)}/>:fmt(d.paid_amount)}</td><td style={tdStyle}>{editing?<select style={cellInput} disabled={draft.delivery_type==='opening'} value={draft.payment_mode} onChange={e=>setDraft('payment_mode',e.target.value)}><option value="Cash">Cash</option><option value="Credit">Credit</option></select>:d.payment_mode}</td><td style={tdStyle}>{editing?<input style={cellInput} value={draft.bill_no} onChange={e=>setDraft('bill_no',e.target.value)}/>:d.bill_no||'—'}</td><td style={tdStyle}>{editing?fmt(Math.max(0,draftBill-Number(draft.paid_amount||0))):fmt(Number(d.bill_amount)-Number(d.paid_amount))}</td><td style={tdStyle}>{editing?<input style={cellInput} value={draft.remarks} onChange={e=>setDraft('remarks',e.target.value)}/>:d.remarks||'—'}</td><td style={tdStyle}>{isAdmin&&(editing?<div style={{display:'flex',gap:5,flexWrap:'wrap'}}><button type="button" onClick={saveDeliveryRowEdit} style={{...btn,padding:'6px 10px'}} disabled={busy}>Save</button><button type="button" onClick={cancelEditDeliveryRow} style={{...btn,padding:'6px 10px',background:'#64748b'}}>Cancel</button></div>:<button type="button" onClick={()=>startEditDelivery(d)} style={{...btn,padding:'6px 10px'}}>Edit</button>)}</td></tr>})}{!deliveries.length&&<tr><td colSpan="11" style={tdStyle}>Abhi company delivery record nahi.</td></tr>}</tbody></table></div></div>
       <div style={panelCard}><h3 style={{marginTop:0}}>Company Payments History</h3>{companyPayments.map(p=><div key={p.id} style={{padding:8,borderTop:'1px solid #eee',display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,flexWrap:'wrap'}}><span>{p.payment_date} · {fmt(p.amount)} · {p.remarks||'Company bill payment'}</span>{isAdmin&&<button type="button" onClick={()=>startEditCompanyPayment(p)} style={{...btn,padding:'6px 10px'}}>Edit</button>}</div>)}{!companyPayments.length&&<small>Abhi company ko payment record nahi hui.</small>}</div>
     </>}
     {tab==='monthly' && (isAdmin||canViewMonthly) && <>
