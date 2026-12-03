@@ -4666,6 +4666,19 @@ async function handleToggleHolidayDate() {
       }
 
       if (isAdminAccount) {
+        // HR uses the legacy user_permissions login for role verification, but
+        // Supabase RLS policies require a real Supabase Auth JWT. Sign the
+        // verified HR Admin into the matching Auth account before any
+        // admin-only database writes (including attendance_holidays).
+        const { data: hrAdminAuth, error: hrAdminAuthError } = await supabase.auth.signInWithPassword({
+          email: cleanEmail,
+          password: cleanPassword
+        });
+        if (hrAdminAuthError || !hrAdminAuth?.session?.access_token) {
+          alert('HR Admin ka Supabase secure login verify nahi ho saka. Supabase Authentication mein is Admin account ka password HR login password ke barabar hona chahiye. Details: ' + (hrAdminAuthError?.message || 'Authentication session nahi mila.'));
+          return;
+        }
+
         const adminRole = {
           is_admin: true,
           assigned_department: 'All',
