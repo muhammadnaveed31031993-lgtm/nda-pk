@@ -4126,18 +4126,32 @@ async function handleToggleHolidayDate() {
   if (new Date(`${selectedTimesheetDate}T12:00:00`).getDay() === 0) {
     return alert('Sunday pehle se automatic holiday hai.');
   }
+  // Verify the real Supabase Auth session immediately before the RLS-protected write.
+  // The legacy HR role check alone is not sufficient for Supabase RLS.
+  const { data: holidaySessionData, error: holidaySessionError } = await supabase.auth.getSession();
+  const holidayAuthSession = holidaySessionData?.session;
+  if (holidaySessionError || !holidayAuthSession?.access_token) {
+    return alert('Holiday save nahi ho sakti: Supabase Auth session active nahi hai. HR Admin se logout karke dobara login karein. Details: ' + (holidaySessionError?.message || 'No active Auth session'));
+  }
+  if (String(holidayAuthSession.user?.email || '').toLowerCase() !== String(session?.user?.email || '').toLowerCase()) {
+    return alert('Holiday save nahi ho sakti: Supabase Auth account aur HR login account match nahi kar rahe. Auth: ' + (holidayAuthSession.user?.email || 'unknown') + ' | HR: ' + (session?.user?.email || 'unknown'));
+  }
+
   const existing = holidayDates.find(h => h.holiday_date === selectedTimesheetDate);
   if (existing) {
     const { error } = await supabase.from('attendance_holidays').delete().eq('holiday_date', selectedTimesheetDate);
-    if (error) return alert('Holiday remove nahi hui: ' + error.message);
+    if (error) return alert('Holiday remove nahi hui: ' + error.message + (error.code ? ' | Code: ' + error.code : '') + (error.details ? ' | Details: ' + error.details : '') + (error.hint ? ' | Hint: ' + error.hint : ''));
     setHolidayDates(prev => prev.filter(h => h.holiday_date !== selectedTimesheetDate));
     alert(`${selectedTimesheetDate} holiday list se remove ho gayi.`);
   } else {
     const description = window.prompt('Holiday ka naam/reason likhein:', 'Public Holiday');
     if (description === null) return;
-    const { error } = await supabase.from('attendance_holidays').upsert([{ holiday_date: selectedTimesheetDate, description: description.trim() || 'Holiday' }], { onConflict: 'holiday_date' });
-    if (error) return alert('Holiday save nahi hui: ' + error.message);
-    setHolidayDates(prev => [...prev.filter(h => h.holiday_date !== selectedTimesheetDate), { holiday_date: selectedTimesheetDate, description: description.trim() || 'Holiday' }]);
+    const holidayDescription = description.trim() || 'Holiday';
+    // Use INSERT rather than UPSERT so this new-date action does not also require
+    // the UPDATE branch of an upsert conflict policy.
+    const { error } = await supabase.from('attendance_holidays').insert([{ holiday_date: selectedTimesheetDate, description: holidayDescription }]);
+    if (error) return alert('Holiday save nahi hui: ' + error.message + (error.code ? ' | Code: ' + error.code : '') + (error.details ? ' | Details: ' + error.details : '') + (error.hint ? ' | Hint: ' + error.hint : '') + ' | Auth user: ' + (holidayAuthSession.user?.email || 'unknown'));
+    setHolidayDates(prev => [...prev.filter(h => h.holiday_date !== selectedTimesheetDate), { holiday_date: selectedTimesheetDate, description: holidayDescription }]);
     alert(`${selectedTimesheetDate} holiday mark ho gayi.`);
   }
 }
