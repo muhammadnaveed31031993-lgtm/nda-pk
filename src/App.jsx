@@ -458,10 +458,27 @@ function WaterSupplyPanel({ session, businessId, isAdmin, canAdd, canEdit, canDe
     if(result.error)return alert((editingCompanyPayment?'Company payment update':'Company payment save')+' nahi hui: '+result.error.message);
     setEditingCompanyPayment(null);setCompanyPayAmount('');setCompanyPayRemarks('');setCompanyPayDate(today);await refresh();alert(editingCompanyPayment?'Company payment update ho gayi.':'Company payment save ho gayi; outstanding update ho gaya.');
   }
+  function normalizeWaterDeleteMonth(value) {
+    const raw = String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (/^\d{4}-\d{2}$/.test(raw)) return raw;
+    let m = raw.match(/^(\d{1,2})[\/-](\d{4})$/); // 11/2026 or 11-2026
+    if (m && Number(m[1]) >= 1 && Number(m[1]) <= 12) return `${m[2]}-${String(Number(m[1])).padStart(2,'0')}`;
+    m = raw.match(/^(\d{4})[\/-](\d{1,2})$/); // 2026/11
+    if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) return `${m[1]}-${String(Number(m[2])).padStart(2,'0')}`;
+    const monthNames = ['january','february','march','april','may','june','july','august','september','october','november','december'];
+    m = raw.match(/^([a-z]+)\.?[ ,/-]+(\d{4})$/); // November 2026 / Nov 2026
+    if (m) {
+      const idx = monthNames.findIndex(n => n === m[1] || n.startsWith(m[1]));
+      if (idx >= 0) return `${m[2]}-${String(idx+1).padStart(2,'0')}`;
+    }
+    return '';
+  }
   async function deleteSelectedMonthRecords() {
     if (!isAdmin || !/^\d{4}-\d{2}$/.test(month)) return;
-    const typed = window.prompt(`WARNING: ${month} ke Water monthly records permanently delete honge.\nCustomers delete nahi honge, lekin sales, customer recoveries, company deliveries aur company payments delete ho sakti hain.\nConfirm karne ke liye month dobara likhein: ${month}`);
-    if (typed !== month) return alert('Month match nahi hua. Koi record delete nahi kiya gaya.');
+    const monthLabel = new Date(Number(month.slice(0,4)), Number(month.slice(5,7))-1, 1).toLocaleDateString('en-US',{month:'long',year:'numeric'});
+    const typed = window.prompt(`WARNING: ${monthLabel} (${month}) ke Water monthly records permanently delete honge.\nCustomers delete nahi honge, lekin is month ki sales, recoveries (jis bill month ki yeh payment hai), company deliveries aur company payments delete ho sakti hain.\nConfirm ke liye ${monthLabel}, ${month}, ya 11/2026 jaisa month/year likhein:`);
+    if (typed === null) return;
+    if (normalizeWaterDeleteMonth(typed) !== month) return alert(`Month match nahi hua. Aap ne ${typed} likha; selected month ${monthLabel} hai. Sahi month likhein: ${month} ya ${monthLabel}. Koi record delete nahi kiya gaya.`);
     const start = `${month}-01`;
     const [year, mon] = month.split('-').map(Number);
     const endDate = new Date(year, mon, 0);
