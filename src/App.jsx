@@ -2699,6 +2699,10 @@ export default function App() {
   const [modalLocationTab, setModalLocationTab] = useState('All');
   const [attendanceListModal, setAttendanceListModal] = useState(null);
   const [holidayDates, setHolidayDates] = useState([]);
+  const [holidayManagerOpen, setHolidayManagerOpen] = useState(false);
+  const [holidayFormDate, setHolidayFormDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [holidayFormDescription, setHolidayFormDescription] = useState('Public Holiday');
+  const [holidaySaving, setHolidaySaving] = useState(false);
   const [activityNotifications, setActivityNotifications] = useState([]);
   const [selectedNotificationIds, setSelectedNotificationIds] = useState([]);
   const [notificationPanelOpen, setNotificationPanelOpen] = useState(false);
@@ -4117,45 +4121,52 @@ useEffect(() => {
   return () => clearInterval(timer);
 }, [session, userRole.is_admin, selectedSystem]);
 
-async function handleToggleHolidayDate() {
-  if (!requireHrEditMode('Holiday calendar update')) return;
-
-  if (!userRole.is_admin) return alert('Sirf Admin holiday dates manage kar sakta hai.');
-  if (!selectedTimesheetDate) return alert('Pehle date select karein.');
-  if (isPayrollDateClosed(selectedTimesheetDate)) return alert('Yeh salary period close hai. Pehle period reopen karein.');
-  if (new Date(`${selectedTimesheetDate}T12:00:00`).getDay() === 0) {
-    return alert('Sunday pehle se automatic holiday hai.');
+async function saveDashboardHoliday() {
+  if (!userRole.is_admin) return alert('Sirf Admin holidays manage kar sakta hai.');
+  if (!holidayFormDate) return alert('Holiday ki date select karein.');
+  if (new Date(`${holidayFormDate}T12:00:00`).getDay() === 0) {
+    return alert('Sunday pehle se automatic holiday hai. Isay dobara save karne ki zaroorat nahi.');
   }
-  // Verify the real Supabase Auth session immediately before the RLS-protected write.
-  // The legacy HR role check alone is not sufficient for Supabase RLS.
-  const { data: holidaySessionData, error: holidaySessionError } = await supabase.auth.getSession();
-  const holidayAuthSession = holidaySessionData?.session;
-  if (holidaySessionError || !holidayAuthSession?.access_token) {
-    return alert('Holiday save nahi ho sakti: Supabase Auth session active nahi hai. HR Admin se logout karke dobara login karein. Details: ' + (holidaySessionError?.message || 'No active Auth session'));
-  }
-  if (String(holidayAuthSession.user?.email || '').toLowerCase() !== String(session?.user?.email || '').toLowerCase()) {
-    return alert('Holiday save nahi ho sakti: Supabase Auth account aur HR login account match nahi kar rahe. Auth: ' + (holidayAuthSession.user?.email || 'unknown') + ' | HR: ' + (session?.user?.email || 'unknown'));
-  }
-
-  const existing = holidayDates.find(h => h.holiday_date === selectedTimesheetDate);
-  if (existing) {
-    const { error } = await supabase.from('attendance_holidays').delete().eq('holiday_date', selectedTimesheetDate);
-    if (error) return alert('Holiday remove nahi hui: ' + error.message + (error.code ? ' | Code: ' + error.code : '') + (error.details ? ' | Details: ' + error.details : '') + (error.hint ? ' | Hint: ' + error.hint : ''));
-    setHolidayDates(prev => prev.filter(h => h.holiday_date !== selectedTimesheetDate));
-    alert(`${selectedTimesheetDate} holiday list se remove ho gayi.`);
-  } else {
-    const description = window.prompt('Holiday ka naam/reason likhein:', 'Public Holiday');
-    if (description === null) return;
-    const holidayDescription = description.trim() || 'Holiday';
-    // Use INSERT rather than UPSERT so this new-date action does not also require
-    // the UPDATE branch of an upsert conflict policy.
-    const { error } = await supabase.from('attendance_holidays').insert([{ holiday_date: selectedTimesheetDate, description: holidayDescription }]);
-    if (error) return alert('Holiday save nahi hui: ' + error.message + (error.code ? ' | Code: ' + error.code : '') + (error.details ? ' | Details: ' + error.details : '') + (error.hint ? ' | Hint: ' + error.hint : '') + ' | Auth user: ' + (holidayAuthSession.user?.email || 'unknown'));
-    setHolidayDates(prev => [...prev.filter(h => h.holiday_date !== selectedTimesheetDate), { holiday_date: selectedTimesheetDate, description: holidayDescription }]);
-    alert(`${selectedTimesheetDate} holiday mark ho gayi.`);
+  if (isPayrollDateClosed(holidayFormDate)) return alert('Yeh salary period close hai. Pehle period reopen karein.');
+  const description = String(holidayFormDescription || '').trim() || 'Holiday';
+  setHolidaySaving(true);
+  try {
+    const { data: authData, error: authError } = await supabase.auth.getSession();
+    const authSession = authData?.session;
+    if (authError || !authSession?.access_token) {
+      alert('Holiday save nahi hui: Supabase Auth session active nahi hai. Admin logout karke dobara login karein. ' + (authError?.message || 'No active session'));
+      return;
+    }
+    if (String(authSession.user?.email || '').toLowerCase() !== String(session?.user?.email || '').toLowerCase()) {
+      alert('Holiday save nahi hui: HR aur Supabase Auth account match nahi kar rahe.');
+      return;
+    }
+    const { data, error } = await supabase.from('attendance_holidays')
+      .upsert([{ holiday_date: holidayFormDate, description }], { onConflict: 'holiday_date' })
+      .select('holiday_date, description').single();
+    if (error) {
+      alert('Holiday save nahi hui: ' + error.message + (error.code ? ' | Code: ' + error.code : '') + (error.details ? ' | Details: ' + error.details : '') + (error.hint ? ' | Hint: ' + error.hint : ''));
+      return;
+    }
+    setHolidayDates(prev => [...prev.filter(h => String(h.holiday_date).slice(0, 10) !== holidayFormDate), data || { holiday_date: holidayFormDate, description }].sort((a,b) => String(a.holiday_date).localeCompare(String(b.holiday_date))));
+    setHolidayFormDescription('Public Holiday');
+    alert(`${holidayFormDate} holiday save ho gayi.`);
+  } finally {
+    setHolidaySaving(false);
   }
 }
 
+async function removeDashboardHoliday(date) {
+  if (!userRole.is_admin) return alert('Sirf Admin holidays manage kar sakta hai.');
+  if (isPayrollDateClosed(date)) return alert('Yeh salary period close hai. Pehle period reopen karein.');
+  if (!window.confirm(`${date} holiday remove karni hai?`)) return;
+  const { data: authData, error: authError } = await supabase.auth.getSession();
+  if (authError || !authData?.session?.access_token) return alert('Holiday remove nahi hui: Supabase Auth session active nahi hai.');
+  if (String(authData.session.user?.email || '').toLowerCase() !== String(session?.user?.email || '').toLowerCase()) return alert('Holiday remove nahi hui: HR aur Supabase Auth account match nahi kar rahe.');
+  const { error } = await supabase.from('attendance_holidays').delete().eq('holiday_date', date);
+  if (error) return alert('Holiday remove nahi hui: ' + error.message + (error.code ? ' | Code: ' + error.code : ''));
+  setHolidayDates(prev => prev.filter(h => String(h.holiday_date).slice(0, 10) !== date));
+}
   async function handleUpdateExtension(workerId, newExtensionDays) {
     if (!requireHrEditMode('Leave extension update')) return;
 
@@ -6322,6 +6333,7 @@ const absentCountForDate = Object.values(latestAttendanceMap).filter(
         <div style={{fontSize:12,color:'#dbeafe',padding:'8px 10px',border:'1px solid #93c5fd',borderRadius:8,background:'#ffffff18'}}>
           Salary Period: <b>{payrollStartDate} to {payrollEndDate}</b>
         </div>
+        {userRole.is_admin && <button type="button" onClick={() => { setHolidayFormDate(selectedTimesheetDate || new Date().toISOString().slice(0, 10)); setHolidayManagerOpen(true); }} style={{padding:'10px 14px',border:'1px solid #fcd34d',borderRadius:9,background:'#fef3c7',color:'#78350f',fontWeight:800,cursor:'pointer'}}>📅 Holiday Management ({holidayDates.length})</button>}
 
       </div>
     </section>
@@ -6630,6 +6642,26 @@ const absentCountForDate = Object.values(latestAttendanceMap).filter(
     </div>
 
     </>}
+
+{holidayManagerOpen && userRole.is_admin && (
+  <div role="dialog" aria-modal="true" style={{position:'fixed',inset:0,background:'rgba(15,23,42,.6)',zIndex:10010,display:'flex',alignItems:'center',justifyContent:'center',padding:16}}>
+    <div style={{background:'#fff',borderRadius:14,padding:22,width:'min(650px,96vw)',maxHeight:'88vh',overflowY:'auto',boxShadow:'0 20px 55px #0004'}}>
+      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:12,marginBottom:8}}>
+        <h3 style={{margin:0,color:'#0f172a'}}>📅 Holiday Management</h3>
+        <button type="button" onClick={() => setHolidayManagerOpen(false)} style={{padding:'8px 12px',border:0,borderRadius:7,background:'#e2e8f0',cursor:'pointer'}}>Close</button>
+      </div>
+      <p style={{margin:'6px 0 16px',color:'#475569',fontSize:13}}>Manual holidays yahan save karein. Sunday system mein pehle se automatic holiday hai; Sunday ko alag save na karein.</p>
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(180px,1fr))',gap:10,alignItems:'end',padding:14,background:'#f8fafc',border:'1px solid #e2e8f0',borderRadius:10}}>
+        <label style={{fontSize:12,fontWeight:700,color:'#334155'}}>Holiday Date<input type="date" value={holidayFormDate} onChange={e=>setHolidayFormDate(e.target.value)} style={{display:'block',width:'100%',boxSizing:'border-box',marginTop:5,padding:9,border:'1px solid #cbd5e1',borderRadius:7}}/></label>
+        <label style={{fontSize:12,fontWeight:700,color:'#334155'}}>Holiday Name<input type="text" value={holidayFormDescription} onChange={e=>setHolidayFormDescription(e.target.value)} placeholder="Public Holiday" style={{display:'block',width:'100%',boxSizing:'border-box',marginTop:5,padding:9,border:'1px solid #cbd5e1',borderRadius:7}}/></label>
+        <button type="button" disabled={holidaySaving} onClick={saveDashboardHoliday} style={{padding:'10px 14px',border:0,borderRadius:7,background:'#047857',color:'#fff',fontWeight:800,cursor:holidaySaving?'wait':'pointer',opacity:holidaySaving ? 0.65 : 1}}>{holidaySaving?'Saving...':'Save Holiday'}</button>
+      </div>
+      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',margin:'18px 0 8px'}}><b style={{color:'#0f172a'}}>Saved Manual Holidays</b><span style={{padding:'4px 9px',borderRadius:20,background:'#dbeafe',color:'#1e40af',fontWeight:800,fontSize:12}}>{holidayDates.length} Holidays</span></div>
+      {holidayDates.length===0 ? <p style={{padding:14,background:'#f8fafc',borderRadius:8,color:'#64748b'}}>Abhi koi manual holiday save nahi hai.</p> : <div style={{border:'1px solid #e2e8f0',borderRadius:9,overflow:'hidden'}}>{[...holidayDates].sort((a,b)=>String(b.holiday_date).localeCompare(String(a.holiday_date))).map(h=><div key={h.holiday_date} style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:10,padding:'10px 12px',borderBottom:'1px solid #e2e8f0'}}><div><b style={{color:'#0f172a'}}>{String(h.holiday_date).slice(0,10)}</b><div style={{fontSize:12,color:'#64748b'}}>{h.description||'Holiday'}</div></div><button type="button" onClick={()=>removeDashboardHoliday(String(h.holiday_date).slice(0,10))} style={{padding:'6px 10px',border:'1px solid #fecaca',borderRadius:6,background:'#fef2f2',color:'#b91c1c',fontWeight:700,cursor:'pointer'}}>Remove</button></div>)}</div>}
+      <p style={{margin:'14px 0 0',fontSize:12,color:'#64748b'}}>Holiday save hone ke baad timesheet aur payroll calculations mein automatic apply hogi. Sundays ki calculation alag se automatic rahegi.</p>
+    </div>
+  </div>
+)}
 
 {attendanceListModal && (
          <div role="dialog" aria-modal="true" style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,.55)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
@@ -7500,13 +7532,8 @@ await handleSingleAttendanceChange(
 
        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
          <span style={{ fontWeight: 800, color: isHolidayDate(selectedTimesheetDate) ? '#92400e' : '#475569' }}>
-           {isHolidayDate(selectedTimesheetDate) ? `HOLIDAY${holidayDates.find(h => h.holiday_date === selectedTimesheetDate)?.description ? ': ' + holidayDates.find(h => h.holiday_date === selectedTimesheetDate).description : ' (Sunday)'}` : 'Working day'}
+           {isHolidayDate(selectedTimesheetDate) ? `HOLIDAY${holidayDates.find(h => String(h.holiday_date).slice(0,10) === selectedTimesheetDate)?.description ? ': ' + holidayDates.find(h => String(h.holiday_date).slice(0,10) === selectedTimesheetDate).description : ' (Sunday)'}` : 'Working day'}
          </span>
-         {userRole.is_admin && new Date(`${selectedTimesheetDate}T12:00:00`).getDay() !== 0 && (
-           <button onClick={handleToggleHolidayDate} style={{ padding: '8px 12px', border: '1px solid #d97706', borderRadius: 7, background: holidayDates.some(h => h.holiday_date === selectedTimesheetDate) ? '#fff7ed' : '#fffbeb', color: '#92400e', fontWeight: 700, cursor: 'pointer' }}>
-             {holidayDates.some(h => h.holiday_date === selectedTimesheetDate) ? 'Remove Holiday' : 'Mark Selected Date as Holiday'}
-           </button>
-         )}
        </div>
 
        {userRole.is_admin && (
