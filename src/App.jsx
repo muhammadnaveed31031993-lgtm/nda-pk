@@ -8787,7 +8787,14 @@ if (lastReturn) {
 
 accruedDays = Math.min(60, Math.max(0, balance)).toFixed(1);
                       return (
-                        <tr key={leave.id || idx} style={{ borderBottom: '1px solid #e2e8f0' }}>
+                        <tr
+                          key={leave.id || idx}
+                          style={{
+                            borderBottom: '1px solid #e2e8f0',
+                            background: leave.actual_return && leave.actual_return !== 'On Leave' ? '#ecfdf5' : 'transparent',
+                            boxShadow: leave.actual_return && leave.actual_return !== 'On Leave' ? 'inset 4px 0 0 #10b981' : 'none'
+                          }}
+                        >
                           <td style={{ padding: '12px' }}>#{leave.worker_id}</td>
                           <td style={{ padding: '12px', fontSize: '13px' }}>
                             <div><strong>Type:</strong> {leave.leave_type === 'emergency' ? 'Emergency Leave' : 'Annual Leave'}</div>
