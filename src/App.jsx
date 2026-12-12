@@ -2736,7 +2736,11 @@ export default function App() {
   const [modalDepartment, setModalDepartment] = useState(null);
   const [modalLocationTab, setModalLocationTab] = useState('All');
   const [attendanceListModal, setAttendanceListModal] = useState(null);
-  const [holidayDates, setHolidayDates] = useState([]);
+  const [holidayDates, setHolidayDates] = useState(() => {
+    // Keep the last successfully loaded holiday list visible during temporary
+    // Supabase session/network failures. Supabase remains the source of truth.
+    try { const saved = localStorage.getItem('nda_hr_manual_holidays_cache'); return saved ? JSON.parse(saved) : []; } catch { return []; }
+  });
   const [holidayManagerOpen, setHolidayManagerOpen] = useState(false);
   const [holidayFormDate, setHolidayFormDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [holidayFormDescription, setHolidayFormDescription] = useState('Public Holiday');
@@ -3018,8 +3022,8 @@ const [newDesignation, setNewDesignation] = useState('');
   }, [session, selectedSystem, businessType]);
 
   useEffect(() => {
-    if (session && selectedSystem === 'hr') fetchHolidayDates();
-  }, [session, selectedSystem]);
+    if (session && selectedSystem === 'hr' && sessionRestoreReady) fetchHolidayDates();
+  }, [session, selectedSystem, sessionRestoreReady]);
 
   async function handleSaveBusinessTransaction(e) {
     e.preventDefault();
@@ -3307,9 +3311,21 @@ const [newDesignation, setNewDesignation] = useState('');
             }
           }
           if (!restored && active) {
-            // Old saved app sessions did not contain Supabase tokens. Ask for one fresh login.
             setSession(null);
             setSelectedSystem('business');
+          }
+        } else if (session?.user?.email && selectedSystem === 'hr') {
+          // HR's app session is stored separately from Supabase Auth. Wait for
+          // Supabase to restore/refresh its own token before loading HR data.
+          let { data, error } = await supabase.auth.getSession();
+          if ((!data?.session || error) && !error) {
+            const refreshed = await supabase.auth.refreshSession();
+            data = refreshed.data;
+            error = refreshed.error;
+          }
+          if (error) console.warn('HR Supabase session restore failed:', error.message);
+          if (data?.session?.user?.email && String(data.session.user.email).toLowerCase() !== String(session.user.email).toLowerCase()) {
+            console.warn('HR app session and Supabase Auth account do not match.');
           }
         }
       } catch (err) {
@@ -4030,13 +4046,32 @@ async function fetchAttendance() {
 }
 
 async function fetchHolidayDates() {
-  const { data, error } = await supabase.from('attendance_holidays').select('holiday_date, description').order('holiday_date', { ascending: true });
-  if (error) {
-    // Holiday support is optional until the one-time SQL setup below is applied.
-    console.warn('Holiday calendar not loaded:', error.message);
-    return;
+  try {
+    let { data: authData, error: authError } = await supabase.auth.getSession();
+    if ((!authData?.session || authError) && !authError) {
+      const refreshed = await supabase.auth.refreshSession();
+      authData = refreshed.data;
+      authError = refreshed.error;
+    }
+    if (authError || !authData?.session?.access_token) {
+      console.warn('Holiday calendar is using its last saved local copy because Supabase Auth is not ready:', authError?.message || 'No active session');
+      return; // Never clear a previously loaded holiday list on a temporary auth failure.
+    }
+    if (String(authData.session.user?.email || '').toLowerCase() !== String(session?.user?.email || '').toLowerCase()) {
+      console.warn('Holiday calendar not refreshed: HR and Supabase Auth accounts do not match.');
+      return;
+    }
+    const { data, error } = await supabase.from('attendance_holidays').select('holiday_date, description').order('holiday_date', { ascending: true });
+    if (error) {
+      console.warn('Holiday calendar not refreshed; keeping last saved list:', error.message);
+      return;
+    }
+    const normalized = (data || []).map(h => ({ ...h, holiday_date: String(h.holiday_date || '').slice(0, 10) }));
+    setHolidayDates(normalized);
+    try { localStorage.setItem('nda_hr_manual_holidays_cache', JSON.stringify(normalized)); } catch (cacheError) { console.warn('Holiday cache could not be saved:', cacheError); }
+  } catch (err) {
+    console.warn('Holiday calendar refresh failed; keeping last saved list:', err?.message || err);
   }
-  setHolidayDates(data || []);
 }
 
 // Staff activity notifications are stored in Supabase so the admin can see events
@@ -4209,10 +4244,15 @@ async function saveDashboardHoliday() {
   const description = String(holidayFormDescription || '').trim() || 'Holiday';
   setHolidaySaving(true);
   try {
-    const { data: authData, error: authError } = await supabase.auth.getSession();
+    let { data: authData, error: authError } = await supabase.auth.getSession();
+    if ((!authData?.session || authError) && !authError) {
+      const refreshed = await supabase.auth.refreshSession();
+      authData = refreshed.data;
+      authError = refreshed.error;
+    }
     const authSession = authData?.session;
     if (authError || !authSession?.access_token) {
-      alert('Holiday save nahi hui: Supabase Auth session active nahi hai. Admin logout karke dobara login karein. ' + (authError?.message || 'No active session'));
+      alert('Holiday save nahi hui: Supabase secure session restore nahi ho saka. Aapka pehle se saved holiday record delete nahi hua. Browser refresh karke dobara try karein. ' + (authError?.message || 'No active session'));
       return;
     }
     if (String(authSession.user?.email || '').toLowerCase() !== String(session?.user?.email || '').toLowerCase()) {
@@ -4226,7 +4266,11 @@ async function saveDashboardHoliday() {
       alert('Holiday save nahi hui: ' + error.message + (error.code ? ' | Code: ' + error.code : '') + (error.details ? ' | Details: ' + error.details : '') + (error.hint ? ' | Hint: ' + error.hint : ''));
       return;
     }
-    setHolidayDates(prev => [...prev.filter(h => String(h.holiday_date).slice(0, 10) !== holidayFormDate), data || { holiday_date: holidayFormDate, description }].sort((a,b) => String(a.holiday_date).localeCompare(String(b.holiday_date))));
+    setHolidayDates(prev => {
+      const next = [...prev.filter(h => String(h.holiday_date).slice(0, 10) !== holidayFormDate), data || { holiday_date: holidayFormDate, description }].sort((a,b) => String(a.holiday_date).localeCompare(String(b.holiday_date)));
+      try { localStorage.setItem('nda_hr_manual_holidays_cache', JSON.stringify(next)); } catch {}
+      return next;
+    });
     setHolidayFormDescription('Public Holiday');
     alert(`${holidayFormDate} holiday save ho gayi.`);
   } finally {
@@ -4238,12 +4282,21 @@ async function removeDashboardHoliday(date) {
   if (!userRole.is_admin) return alert('Sirf Admin holidays manage kar sakta hai.');
   if (isPayrollDateClosed(date)) return alert('Yeh salary period close hai. Pehle period reopen karein.');
   if (!window.confirm(`${date} holiday remove karni hai?`)) return;
-  const { data: authData, error: authError } = await supabase.auth.getSession();
-  if (authError || !authData?.session?.access_token) return alert('Holiday remove nahi hui: Supabase Auth session active nahi hai.');
+  let { data: authData, error: authError } = await supabase.auth.getSession();
+  if ((!authData?.session || authError) && !authError) {
+    const refreshed = await supabase.auth.refreshSession();
+    authData = refreshed.data;
+    authError = refreshed.error;
+  }
+  if (authError || !authData?.session?.access_token) return alert('Holiday remove nahi hui: Supabase secure session restore nahi ho saka. Browser refresh karke dobara try karein.');
   if (String(authData.session.user?.email || '').toLowerCase() !== String(session?.user?.email || '').toLowerCase()) return alert('Holiday remove nahi hui: HR aur Supabase Auth account match nahi kar rahe.');
   const { error } = await supabase.from('attendance_holidays').delete().eq('holiday_date', date);
   if (error) return alert('Holiday remove nahi hui: ' + error.message + (error.code ? ' | Code: ' + error.code : ''));
-  setHolidayDates(prev => prev.filter(h => String(h.holiday_date).slice(0, 10) !== date));
+  setHolidayDates(prev => {
+    const next = prev.filter(h => String(h.holiday_date).slice(0, 10) !== date);
+    try { localStorage.setItem('nda_hr_manual_holidays_cache', JSON.stringify(next)); } catch {}
+    return next;
+  });
 }
   async function handleUpdateExtension(workerId, newExtensionDays) {
     if (!requireHrEditMode('Leave extension update')) return;
@@ -6293,7 +6346,7 @@ const absentCountForDate = Object.values(latestAttendanceMap).filter(
               {activityNotifications.map(n => <div key={n.id} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '9px 4px', borderBottom: '1px solid #e2e8f0', background: selectedNotificationIds.includes(n.id) ? '#fee2e2' : (n.is_read ? '#fff' : '#eff6ff') }}><input type="checkbox" checked={selectedNotificationIds.includes(n.id)} onChange={e => toggleActivityNotification(n.id, e.target.checked)} style={{ marginTop: 2 }} /><div style={{ minWidth: 0, flex: 1 }}><div style={{ fontWeight: 800, fontSize: 12 }}>{n.is_test ? '🧪 TEST · ' : ''}{n.actor_name || n.actor_email} — {n.action}</div><div style={{ fontSize: 12, marginTop: 3 }}>{n.details || ''}</div><div style={{ fontSize: 10, color: '#64748b', marginTop: 4 }}>{n.actor_email} · {n.created_at ? new Date(n.created_at).toLocaleString() : ''}</div></div></div>)}
             </div>}
           </div>}
-          {userRole.is_admin && selectedSystem === 'hr' && <button type="button" onClick={() => {setHolidayFormDate(selectedTimesheetDate || new Date().toISOString().slice(0,10));setHolidayManagerOpen(true);}} style={{padding:'8px 11px',background:'#d97706',color:'#fff',border:'1px solid #fbbf24',borderRadius:7,cursor:'pointer',fontSize:12,fontWeight:900}}>📅 Holiday Management ({holidayDates.length})</button>}
+          {userRole.is_admin && selectedSystem === 'hr' && <button type="button" onClick={() => {setHolidayFormDate(selectedTimesheetDate || new Date().toISOString().slice(0,10));setHolidayManagerOpen(true);void fetchHolidayDates();}} style={{padding:'8px 11px',background:'#d97706',color:'#fff',border:'1px solid #fbbf24',borderRadius:7,cursor:'pointer',fontSize:12,fontWeight:900}}>📅 Holiday Management ({holidayDates.length})</button>}
           <button onClick={() => setSelectedSystem(null)} style={{ padding: '8px 11px', backgroundColor: 'rgba(255,255,255,.14)', color: '#ffffff', border: '1px solid rgba(255,255,255,.35)', borderRadius: '7px', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold' }}>Switch System</button>
           <button onClick={handleLogout} style={{ padding: '8px 11px', backgroundColor: '#dc2626', color: '#fff', border: 'none', borderRadius: '7px', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold' }}>Logout</button>
         </div>
@@ -6302,7 +6355,7 @@ const absentCountForDate = Object.values(latestAttendanceMap).filter(
       {/* NDA-PK CORPORATE SIDEBAR — existing tabs and handlers are retained */}
       <aside className="nda-sidebar" style={{background:'linear-gradient(180deg,#071d3d 0%,#0b2b55 100%)',color:'#fff',padding:'18px 14px',display:'flex',flexDirection:'column',gap:7,position:'fixed',left:0,top:86,bottom:0,width:278,overflowY:'auto',zIndex:30,boxSizing:'border-box',boxShadow:'5px 0 20px #071d3d18'}}>
         <div style={{display:'flex',alignItems:'center',gap:10,padding:'4px 7px 18px',borderBottom:'1px solid #ffffff35',marginBottom:8}}><img src="/nda-naveed-logo.png" alt="NDA-PK" style={{width:62,height:52,objectFit:'contain',background:'#fff',borderRadius:8}}/><div><b style={{fontSize:20,letterSpacing:1}}>NDA-PK</b><div style={{fontSize:11,color:'#dbeafe'}}>HR Management System</div></div></div>
-        {[['dashboard','⌂','Dashboard',userRole.is_admin||userRole.can_view_dashboard],['bulk','⚡','Bulk & OCR',userRole.is_admin||userRole.can_use_bulk],['workers','♙','Workers Directory',userRole.is_admin||userRole.can_view_workers||userRole.can_add_workers||userRole.can_edit_workers||userRole.can_delete_workers],['attendance','▣','Timesheet Entry',userRole.is_admin||userRole.can_view_timesheet||userRole.can_edit_timesheet],['daily-timesheet','▤','Daily Timesheet',userRole.is_admin||userRole.can_view_daily_timesheet||userRole.can_edit_timesheet],['monthly-timesheet','▦','Monthly Timesheet',userRole.is_admin||userRole.can_view_timesheet||userRole.can_view_payroll],['changepass','⚿','Change Password',userRole.is_admin],['sites','⌖','Working Sites',userRole.is_admin],['departments','▥','Departments',userRole.is_admin],['designations','⚒','Designations',userRole.is_admin],['payroll','＄','Payroll',userRole.is_admin||userRole.can_view_payroll],['permissions','♙','Permissions',userRole.is_admin],['annualLeave','🌴','Annual Leave',userRole.is_admin],['data-cleanup','▧','Data Cleanup',userRole.is_admin]].filter(x=>x[3]).map(([id,ico,label])=><button key={id} onClick={()=>{setActiveTab(id);if(!userRole.is_admin) void logActivity('Viewed module', `Staff opened ${label}`);if(id==='monthly-timesheet')setShowMonthlyTimesheetModal(true);}} style={{display:'flex',alignItems:'center',gap:13,textAlign:'left',padding:'10px 12px',border:0,borderRadius:11,background:activeTab===id?'linear-gradient(90deg,#0878f9,#1762d6)':'transparent',color:'#fff',fontWeight:activeTab===id?800:650,fontSize:14,cursor:'pointer',boxShadow:activeTab===id?'0 5px 14px #001b4b55':'none',minHeight:48}}><span style={{fontSize:25,width:36,height:36,flex:'0 0 36px',display:'inline-flex',alignItems:'center',justifyContent:'center',textAlign:'center',borderRadius:10,background:({dashboard:'#2563eb',bulk:'#7c3aed',workers:'#0891b2',attendance:'#0d9488','daily-timesheet':'#0284c7','monthly-timesheet':'#4f46e5','holiday-management':'#d97706',changepass:'#64748b',sites:'#0ea5e9',departments:'#16a34a',designations:'#9333ea',payroll:'#059669',permissions:'#db2777',annualLeave:'#65a30d','data-cleanup':'#dc2626'}[id]||'#475569'),color:'#fff',boxShadow:'0 2px 7px #0003'}}>{ico}</span><span>{label}</span></button>)}
+        {[['dashboard','⌂','Dashboard',userRole.is_admin||userRole.can_view_dashboard],['bulk','⚡','Bulk & OCR',userRole.is_admin||userRole.can_use_bulk],['workers','♙','Workers Directory',userRole.is_admin||userRole.can_view_workers||userRole.can_add_workers||userRole.can_edit_workers||userRole.can_delete_workers],['attendance','▣','Timesheet Entry',userRole.is_admin||userRole.can_view_timesheet||userRole.can_edit_timesheet],['daily-timesheet','▤','Daily Timesheet',userRole.is_admin||userRole.can_view_daily_timesheet||userRole.can_edit_timesheet],['monthly-timesheet','▦','Monthly Timesheet',userRole.is_admin||userRole.can_view_timesheet||userRole.can_view_payroll],['changepass','⚿','Change Password',userRole.is_admin],['sites','⌖','Working Sites',userRole.is_admin],['departments','▥','Departments',userRole.is_admin],['designations','⚒','Designations',userRole.is_admin],['payroll','＄','Payroll',userRole.is_admin||userRole.can_view_payroll],['permissions','♙','Permissions',userRole.is_admin],['annualLeave','🌴','Annual Leave',userRole.is_admin],['data-cleanup','▧','Data Cleanup',userRole.is_admin]].filter(x=>x[3]).map(([id,ico,label])=><button key={id} onClick={()=>{setActiveTab(id);if(!userRole.is_admin) void logActivity('Viewed module', `Staff opened ${label}`);if(id==='monthly-timesheet'){setShowMonthlyTimesheetModal(true);void fetchHolidayDates();}}} style={{display:'flex',alignItems:'center',gap:13,textAlign:'left',padding:'10px 12px',border:0,borderRadius:11,background:activeTab===id?'linear-gradient(90deg,#0878f9,#1762d6)':'transparent',color:'#fff',fontWeight:activeTab===id?800:650,fontSize:14,cursor:'pointer',boxShadow:activeTab===id?'0 5px 14px #001b4b55':'none',minHeight:48}}><span style={{fontSize:25,width:36,height:36,flex:'0 0 36px',display:'inline-flex',alignItems:'center',justifyContent:'center',textAlign:'center',borderRadius:10,background:({dashboard:'#2563eb',bulk:'#7c3aed',workers:'#0891b2',attendance:'#0d9488','daily-timesheet':'#0284c7','monthly-timesheet':'#4f46e5','holiday-management':'#d97706',changepass:'#64748b',sites:'#0ea5e9',departments:'#16a34a',designations:'#9333ea',payroll:'#059669',permissions:'#db2777',annualLeave:'#65a30d','data-cleanup':'#dc2626'}[id]||'#475569'),color:'#fff',boxShadow:'0 2px 7px #0003'}}>{ico}</span><span>{label}</span></button>)}
         <div style={{flex:1,minHeight:12}}/>
         <button onClick={handleLogout} style={{padding:'13px',background:'#dc2626',color:'#fff',border:0,borderRadius:10,fontWeight:800,fontSize:14,cursor:'pointer'}}>⇥ Logout</button>
       </aside>
