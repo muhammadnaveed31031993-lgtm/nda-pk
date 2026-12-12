@@ -8791,8 +8791,16 @@ accruedDays = Math.min(60, Math.max(0, balance)).toFixed(1);
                           key={leave.id || idx}
                           style={{
                             borderBottom: '1px solid #e2e8f0',
-                            background: leave.actual_return && leave.actual_return !== 'On Leave' ? '#ecfdf5' : 'transparent',
-                            boxShadow: leave.actual_return && leave.actual_return !== 'On Leave' ? 'inset 4px 0 0 #10b981' : 'none'
+                            background: leave.actual_return && leave.actual_return !== 'On Leave'
+                              ? '#a7f3d0'
+                              : leave.leave_type === 'emergency'
+                                ? '#fecaca'
+                                : '#fef08a',
+                            boxShadow: leave.actual_return && leave.actual_return !== 'On Leave'
+                              ? 'inset 5px 0 0 #059669'
+                              : leave.leave_type === 'emergency'
+                                ? 'inset 5px 0 0 #dc2626'
+                                : 'inset 5px 0 0 #ca8a04'
                           }}
                         >
                           <td style={{ padding: '12px' }}>#{leave.worker_id}</td>
