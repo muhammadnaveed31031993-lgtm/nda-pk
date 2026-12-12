@@ -2681,6 +2681,7 @@ export default function App() {
   const [hasDeduction, setHasDeduction] = useState(true);
   const [manualDeductionDays, setManualDeductionDays] = useState('');
   const [deductionBreakdownText, setDeductionBreakdownText] = useState('');
+  const [leaveType, setLeaveType] = useState('annual');
   const [leaveWorkerId, setLeaveWorkerId] = useState('');
   const [leaveStartDate, setLeaveStartDate] = useState('');
   const [leaveExpectedReturnDate, setLeaveExpectedReturnDate] = useState('');
@@ -3800,6 +3801,7 @@ async function handleDeleteDesignation() {
 
     const leaveData = {
       worker_id: leaveWorkerId,
+      leave_type: leaveType,
       start_date: leaveStartDate,
       expected_return: leaveExpectedReturnDate,
       actual_return: leaveActualReturnDate || 'On Leave',
@@ -4084,6 +4086,45 @@ async function fetchActivityNotifications() {
   setNotificationLoadError('');
   setActivityNotifications(data || []);
 }
+
+// Upcoming leave reminder: Admin-only, one day before the planned departure date.
+useEffect(() => {
+  if (!userRole?.is_admin || !session?.user?.email || !Array.isArray(annualLeaveList) || !annualLeaveList.length) return;
+  const todayText = new Date().toISOString().slice(0, 10);
+  const tomorrow = new Date(`${todayText}T00:00:00`);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const tomorrowText = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth()+1).padStart(2,'0')}-${String(tomorrow.getDate()).padStart(2,'0')}`;
+  const due = annualLeaveList.filter(row =>
+    (!row.actual_return || row.actual_return === 'On Leave') &&
+    row.start_date === tomorrowText
+  );
+  if (!due.length) return;
+  const sentKey = `nda_hr_leave_reminders_${todayText}`;
+  let sent = [];
+  try { sent = JSON.parse(localStorage.getItem(sentKey) || '[]'); } catch {}
+  const unsent = due.filter(row => !sent.includes(String(row.id)));
+  if (!unsent.length) return;
+  (async () => {
+    for (const row of unsent) {
+      const worker = (workers || []).find(w => String(w.id) === String(row.worker_id));
+      const workerLabel = worker ? `#${worker.worker_id || worker.id} ${worker.name || ''}`.trim() : `Worker #${row.worker_id}`;
+      const { error } = await supabase.from('activity_notifications').insert([{
+        actor_email: String(session.user.email).toLowerCase(),
+        actor_name: 'LEAVE REMINDER',
+        system_scope: 'hr',
+        actor_is_admin: false,
+        is_test: false,
+        action: 'UPCOMING LEAVE TOMORROW',
+        details: `${workerLabel} kal ${row.start_date} ko ${row.leave_type === 'emergency' ? 'Emergency Leave' : 'Annual Leave'} par ja raha hai.`,
+        is_read: false
+      }]);
+      if (!error) sent.push(String(row.id));
+      else console.warn('Upcoming leave reminder notification failed:', error.message);
+    }
+    try { localStorage.setItem(sentKey, JSON.stringify(sent)); } catch {}
+    await fetchActivityNotifications();
+  })();
+}, [annualLeaveList, userRole?.is_admin, session?.user?.email, workers]);
 
 async function sendHrTestNotification() {
   if (!userRole?.is_admin || !session?.user?.email) return;
@@ -8511,17 +8552,18 @@ const workerSite = record.site || record.work_site || '';
         {activeTab === 'annualLeave' && userRole.is_admin && (
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-              <h2 style={{ color: '#1e293b', margin: 0 }}>UAE Labor Law: Annual Leave & 12-Month Overstay Deductions</h2>
+              <h2 style={{ color: '#1e293b', margin: 0 }}>Annual & Emergency Leave Management</h2>
               <button onClick={() => {
                 setTargetStaffId('');
                 setLeaveWorkerId('');
+                setLeaveType('annual');
                 setLeaveStartDate('');
                 setLeaveExpectedReturnDate('');
                 setLeaveActualReturnDate('');
                 setHasDeduction(true);
                 setMonthlyDeductions({});
                 setLeaveModalOpen(true);
-              }} style={{ padding: '10px 18px', backgroundColor: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer' }}>+ Record Annual Leave</button>
+              }} style={{ padding: '10px 18px', backgroundColor: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer' }}>+ Record Leave</button>
             </div>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 18 }}>
@@ -8543,6 +8585,13 @@ const workerSite = record.site || record.work_site || '';
                         {filteredWorkers.map(w => (
                           <option key={w.id} value={w.id}>#{w.worker_id || w.id} - {w.name} ({w.department})</option>
                         ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '12px', display: 'block', marginBottom: '5px', fontWeight: 'bold' }}>Leave Type</label>
+                      <select value={leaveType} onChange={e => setLeaveType(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
+                        <option value="annual">Annual Leave</option>
+                        <option value="emergency">Emergency Leave</option>
                       </select>
                     </div>
                     <div>
@@ -8736,11 +8785,12 @@ if (lastReturn) {
   balance += daysSinceReturn * (30 / 365);
 }
 
-accruedDays = balance.toFixed(1);
+accruedDays = Math.min(60, Math.max(0, balance)).toFixed(1);
                       return (
                         <tr key={leave.id || idx} style={{ borderBottom: '1px solid #e2e8f0' }}>
                           <td style={{ padding: '12px' }}>#{leave.worker_id}</td>
                           <td style={{ padding: '12px', fontSize: '13px' }}>
+                            <div><strong>Type:</strong> {leave.leave_type === 'emergency' ? 'Emergency Leave' : 'Annual Leave'}</div>
                             <div><strong>Start:</strong> {leave.start_date}</div>
                             <div><strong>Expected:</strong> {leave.expected_return}</div>
                           </td>
@@ -8780,7 +8830,13 @@ accruedDays = balance.toFixed(1);
                               const todayText = new Date().toISOString().slice(0, 10);
                               const displayStatus = leave.actual_return && leave.actual_return !== 'On Leave' ? 'Returned' : (leave.start_date && leave.start_date > todayText ? 'Upcoming' : 'On Leave');
                               const statusStyle = displayStatus === 'Returned' ? { background: '#dcfce7', color: '#166534' } : displayStatus === 'Upcoming' ? { background: '#bbf7d0', color: '#166534' } : { background: '#bbf7d0', color: '#166534' };
-                              return <span style={{ padding: '4px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: 800, ...statusStyle }}>{displayStatus}</span>;
+                              const start = leave.start_date ? new Date(`${leave.start_date}T00:00:00`) : null;
+                              const todayDate = new Date(`${todayText}T00:00:00`);
+                              const daysUntilStart = start ? Math.ceil((start - todayDate) / 86400000) : null;
+                              return <div style={{display:'flex',flexDirection:'column',alignItems:'center',gap:5}}>
+                                <span style={{ padding: '4px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: 800, ...statusStyle }}>{displayStatus}</span>
+                                {displayStatus === 'Upcoming' && <span style={{fontSize:11,fontWeight:800,color:'#1d4ed8',whiteSpace:'nowrap'}}>{daysUntilStart === 1 ? '1 Day Remaining' : `${daysUntilStart} Days Remaining`}</span>}
+                              </div>;
                             })()}
                           </td>
                           {userRole.is_admin && (
@@ -8789,6 +8845,7 @@ accruedDays = balance.toFixed(1);
                                 <button onClick={() => {
                                   setTargetStaffId(leave.id);
                                   setLeaveWorkerId(leave.worker_id);
+                                  setLeaveType(leave.leave_type || 'annual');
                                   setLeaveStartDate(leave.start_date);
                                   setLeaveExpectedReturnDate(leave.expected_return);
                                   setLeaveActualReturnDate(leave.actual_return === 'On Leave' ? '' : leave.actual_return);
