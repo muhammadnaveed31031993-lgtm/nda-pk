@@ -2848,6 +2848,7 @@ async function saveOfficeOtComparison() {
   const [editingWorkerId, setEditingWorkerId] = useState(null);
   const [workerIdInput, setWorkerIdInput] = useState('');
   const [joiningDate, setJoiningDate] = useState('');
+  const [cancellationDate, setCancellationDate] = useState('');
   const [name, setName] = useState('');
   const [department, setDepartment] = useState('Plumbing');
   const [designation, setDesignation] = useState('Plumber');
@@ -4947,6 +4948,7 @@ async function removeDashboardHoliday(date) {
     void logActivity('Viewed worker record', `Worker #${worker.worker_id || worker.id} — ${worker.name || 'Unnamed'}, ${worker.department || ''} / ${worker.designation || ''}`);
     setWorkerIdInput(String(worker.worker_id ?? worker.id));
     setJoiningDate(worker.joining_date || '');
+    setCancellationDate(worker.cancellation_date || '');
     setName(worker.name);
     setDepartment(worker.department || departmentsList[0]);
     const workerDesignation = String(worker.designation || 'Worker').trim() || 'Worker';
@@ -4969,6 +4971,7 @@ async function removeDashboardHoliday(date) {
     setEditingWorkerId(null);
     setWorkerIdInput('');
     setJoiningDate('');
+    setCancellationDate('');
     setName('');
     setDepartment(departmentsList[0]);
     setDesignation('Worker');
@@ -5015,6 +5018,7 @@ async function removeDashboardHoliday(date) {
       daily_rate: dailyRateCalc,
       religion,
       joining_date: joiningDate || null,
+      cancellation_date: cancellationDate || null,
       last_return_date: lastReturnDate || null,
       annual_leave_rate: Number(annualLeaveRate || 30),
       annual_leave_balance: Number(annualLeaveBalance || 0),
@@ -5077,11 +5081,13 @@ async function removeDashboardHoliday(date) {
   function handlePrintWorkerMonthlyReport(worker, selectedStartDate = payrollStartDate, selectedEndDate = payrollEndDate) {
     if (!userRole.is_admin) { alert('Worker monthly report Print / PDF sirf Admin kar sakta hai.'); return; }
     const workerJoinDate = String(worker.joining_date || '').slice(0, 10);
+    const cancellationDate = workerCancellationDate(worker);
     const reportAsOfDate = formatPayrollDate(new Date());
-    const reportEndDate = selectedEndDate < reportAsOfDate ? selectedEndDate : reportAsOfDate;
+    const reportEndCandidates = [selectedEndDate, reportAsOfDate, cancellationDate].filter(Boolean).sort();
+    const reportEndDate = reportEndCandidates[0] || selectedEndDate;
     const existingRows = attendance.filter(a => {
       const d = String(a.date || '').slice(0, 10);
-      return String(a.worker_id) === String(worker.id) && d >= selectedStartDate && d <= reportEndDate && (!workerJoinDate || d >= workerJoinDate);
+      return String(a.worker_id) === String(worker.id) && d >= selectedStartDate && d <= reportEndDate && (!workerJoinDate || d >= workerJoinDate) && workerActiveOnDate(worker, d);
     });
     const attendanceByDate = new Map(existingRows.map(a => [String(a.date || '').slice(0, 10), a]));
     const reportDates = [];
@@ -5093,7 +5099,7 @@ async function removeDashboardHoliday(date) {
         cursor.setDate(cursor.getDate() + 1);
       }
     }
-    const workerAttendance = reportDates.filter(d => (!workerJoinDate || d >= workerJoinDate) && (attendanceByDate.has(d) || isHolidayDate(d) || getAnnualLeaveForWorker(worker.id, d))).map(d => {
+    const workerAttendance = reportDates.filter(d => workerActiveOnDate(worker, d) && (!workerJoinDate || d >= workerJoinDate) && (attendanceByDate.has(d) || isHolidayDate(d) || getAnnualLeaveForWorker(worker.id, d))).map(d => {
       const row = attendanceByDate.get(d) || { worker_id: worker.id, date: d, overtime_hours: 0, contract_overtime_hours: 0, extra_ot_hours: 0, work_site: '' };
       const annualLeave = getAnnualLeaveForWorker(worker.id, d);
       const status = annualLeave ? 'Annual Leave' : (isHolidayDate(d) ? (isPresentAttendanceStatus(row.status) ? 'Holiday Present' : 'Holiday') : (row.status || '—'));
@@ -5342,7 +5348,7 @@ async function removeDashboardHoliday(date) {
         ? carpenterDesignationAliases
         : [selectedDesignationKey];
 
-  const allowedWorkers = userRole.is_admin ? workers : filteredWorkers;
+  const allowedWorkers = (userRole.is_admin ? workers : filteredWorkers).filter(w => workerActiveOnDate(w, selectedTimesheetDate) && (!w.joining_date || selectedTimesheetDate >= String(w.joining_date).slice(0, 10)));
   const effectiveBulkSite = userRole.is_admin || userRole.assigned_site === 'All' ? bulkSite : userRole.assigned_site;
   const normalizeSite = value => String(value || '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
   const existingByWorker = new Map(attendance
@@ -5432,7 +5438,7 @@ async function handleBulkContractOnlyOT(e) {
   const existingByWorker = new Map(attendance
     .filter(a => String(a.date || '').slice(0, 10) === selectedTimesheetDate)
     .map(a => [String(a.worker_id), a]));
-  const selectedWorkers = workers.filter(w => {
+  const selectedWorkers = workers.filter(w => workerActiveOnDate(w, selectedTimesheetDate) && (!w.joining_date || selectedTimesheetDate >= String(w.joining_date).slice(0, 10))).filter(w => {
     const row = existingByWorker.get(String(w.id));
     return chosen.includes(normalize(w.designation)) && row && normalize(row.work_site || row.site) === siteKey;
   });
@@ -5640,7 +5646,7 @@ async function handleBulkDesignationAttendance(e) {
     const scope = userRole.is_admin ? selectedSiteFilter : userRole.assigned_site;
     return !scope || normalize(scope) === 'all' || normalize(bulkMarkSite) === normalize(scope);
   };
-  const candidates = workers.filter(w => departmentMatches(w) && designationMatches(w) && globalSiteMatches(w));
+  const candidates = workers.filter(w => workerActiveOnDate(w, selectedTimesheetDate) && (!w.joining_date || selectedTimesheetDate >= String(w.joining_date).slice(0, 10)) && departmentMatches(w) && designationMatches(w) && globalSiteMatches(w));
   if (!candidates.length) return alert('Selected department/designation mein koi worker nahi mila. Workers Directory mein designation check karein.');
 
   const dateRows = attendance.filter(a => String(a.date || '').slice(0, 10) === selectedTimesheetDate);
@@ -5712,7 +5718,7 @@ async function handleBulkExtraOT(e) {
   const idSet = new Set(enteredIds.map(normalize));
   const chosenDepartment = normalize(bulkExtraOTDepartment);
   const chosenDesignation = normalize(bulkExtraOTDesignation);
-  const candidates = workers.filter(w => {
+  const candidates = workers.filter(w => workerActiveOnDate(w, selectedTimesheetDate) && (!w.joining_date || selectedTimesheetDate >= String(w.joining_date).slice(0, 10))).filter(w => {
     if (enteredIds.length) return idSet.has(normalize(w.worker_id)) || idSet.has(normalize(w.id));
     const deptMatch = chosenDepartment === 'all' || normalize(w.department) === chosenDepartment;
     const designationMatch = chosenDesignation === 'all' || normalize(w.designation) === chosenDesignation;
@@ -5767,7 +5773,7 @@ async function handleRemoveExtraOTFromOtherSites() {
   const chosenDepartment = normalize(bulkExtraOTDepartment);
   const chosenDesignation = normalize(bulkExtraOTDesignation);
   const selectedSiteKey = normalize(bulkExtraOTSite);
-  const candidates = workers.filter(w => {
+  const candidates = workers.filter(w => workerActiveOnDate(w, selectedTimesheetDate) && (!w.joining_date || selectedTimesheetDate >= String(w.joining_date).slice(0, 10))).filter(w => {
     if (enteredIds.length) return idSet.has(normalize(w.worker_id)) || idSet.has(normalize(w.id));
     const deptMatch = chosenDepartment === 'all' || normalize(w.department) === chosenDepartment;
     const designationMatch = chosenDesignation === 'all' || normalize(w.designation) === chosenDesignation;
@@ -5970,11 +5976,26 @@ const otHours = Number(
     return departmentMatches && designationMatches;
   });
 
+  // Cancellation date is the worker's LAST working day (inclusive). Keep the
+  // master worker record for history, but exclude the worker from sheets after it.
+  const workerCancellationDate = worker => String(worker?.cancellation_date || '').slice(0, 10);
+  const workerActiveOnDate = (worker, dateValue) => {
+    const date = String(dateValue || '').slice(0, 10);
+    const cancelledOn = workerCancellationDate(worker);
+    return !date || !cancelledOn || date <= cancelledOn;
+  };
+  const workerActiveInRange = (worker, startValue, endValue) => {
+    const cancelledOn = workerCancellationDate(worker);
+    const start = String(startValue || '').slice(0, 10);
+    const end = String(endValue || '').slice(0, 10);
+    return !cancelledOn || !start || cancelledOn >= start;
+  };
+
   // Annual Leave records follow the worker's department scope.
   const annualLeaveScopedWorkerIds = new Set(filteredWorkers.map(w => String(w.id)));
   const annualLeaveScopedList = annualLeaveList.filter(leave => annualLeaveScopedWorkerIds.has(String(leave.worker_id)));
 
-  const attendanceEligibleWorkers = filteredWorkers.filter(w => !w.joining_date || String(selectedTimesheetDate || '').slice(0, 10) >= String(w.joining_date).slice(0, 10));
+  const attendanceEligibleWorkers = filteredWorkers.filter(w => workerActiveOnDate(w, selectedTimesheetDate) && (!w.joining_date || String(selectedTimesheetDate || '').slice(0, 10) >= String(w.joining_date).slice(0, 10)));
   const activeWorkerIds = new Set(attendanceEligibleWorkers.map(w => w.id));
   const selectedDateAttendance = attendance.filter(a => a.date === selectedTimesheetDate && activeWorkerIds.has(a.worker_id));
   
@@ -6074,13 +6095,18 @@ const absentCountForDate = Object.values(latestAttendanceMap).filter(
       String(a.date || '').slice(0, 10) <= selectedEndDate &&
       String(a.work_site || a.site || '').trim().toLowerCase() === siteScope
     );
-    return payrollDeptMatch && staffDeptMatch && siteAttendanceMatch;
+    const cancellationDate = workerCancellationDate(worker);
+    const salaryMonthOverlap = !cancellationDate || cancellationDate >= salaryMonthStartDate;
+    const overtimePeriodOverlap = !cancellationDate || !selectedStartDate || cancellationDate >= selectedStartDate;
+    return payrollDeptMatch && staffDeptMatch && siteAttendanceMatch && (salaryMonthOverlap || overtimePeriodOverlap);
   });
 
   payrollWorkers.forEach(worker => {
     const workerJoinDate = String(worker.joining_date || '').slice(0, 10);
+    const cancellationDate = workerCancellationDate(worker);
     const payrollAsOfDate = formatPayrollDate(new Date());
-    const effectiveOTEndDate = selectedEndDate < payrollAsOfDate ? selectedEndDate : payrollAsOfDate;
+    const periodEndCandidates = [selectedEndDate, payrollAsOfDate, cancellationDate].filter(Boolean).sort();
+    const effectiveOTEndDate = periodEndCandidates[0] || selectedEndDate;
 
     // The existing 16th-to-15th closing range is used for absence deductions
     // as well as all overtime categories. Only explicit Absent records deduct days.
@@ -6095,9 +6121,10 @@ const absentCountForDate = Object.values(latestAttendanceMap).filter(
 
     // Payable days are the full calendar salary-month days minus unique Absent
     // dates in the 16th-to-15th closing period. Joining date is respected.
-    const salaryEligibleDays = workerJoinDate && workerJoinDate > salaryMonthStartDate
-      ? Math.max(0, Math.floor((salaryMonthEnd - new Date(`${workerJoinDate}T12:00:00`)) / 86400000) + 1)
-      : salaryMonthDays;
+    const salaryServiceStart = workerJoinDate && workerJoinDate > salaryMonthStartDate ? workerJoinDate : salaryMonthStartDate;
+    const salaryServiceEnd = cancellationDate && cancellationDate < salaryMonthEndDate ? cancellationDate : salaryMonthEndDate;
+    const salaryEligibleDays = salaryServiceEnd < salaryServiceStart ? 0 :
+      Math.max(0, Math.floor((new Date(`${salaryServiceEnd}T12:00:00`) - new Date(`${salaryServiceStart}T12:00:00`)) / 86400000) + 1);
     const absentDays = new Set(
       otRecords
         .filter(a => String(a.status || '').trim().toLowerCase() === 'absent')
@@ -6482,9 +6509,9 @@ const absentCountForDate = Object.values(latestAttendanceMap).filter(
         boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
         borderLeft: '5px solid #2563eb'
       }}>
-        <span style={{ color: '#64748b', fontSize: '13px' }}>Total Workers</span>
+        <span style={{ color: '#64748b', fontSize: '13px' }}>Active Workers</span>
         <div style={{ fontSize: '24px', fontWeight: 'bold', color: '#0f172a', marginTop: '4px' }}>
-          {filteredWorkers.length}
+          {attendanceEligibleWorkers.length}
         </div>
       </div>
 
@@ -6538,8 +6565,8 @@ const absentCountForDate = Object.values(latestAttendanceMap).filter(
       dept.toLowerCase() === userRole.assigned_department.toLowerCase()
     )
 ).map(dept => {
-  const deptWorkers = filteredWorkers.filter(
-    w => w.department?.toLowerCase() === dept.toLowerCase()
+        const deptWorkers = filteredWorkers.filter(
+    w => workerActiveOnDate(w, selectedTimesheetDate) && (!w.joining_date || selectedTimesheetDate >= String(w.joining_date).slice(0, 10)) && w.department?.toLowerCase() === dept.toLowerCase()
   );
         // Workers who have an attendance record for the selected date
         const deptAttendanceWorkers = deptWorkers.filter(w =>
@@ -7436,6 +7463,11 @@ await handleSingleAttendanceChange(
               <input type="date" value={joiningDate} onChange={e => setJoiningDate(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }} />
             </div>
             <div>
+              <label style={{ fontSize: '12px', fontWeight: 'bold', display: 'block', marginBottom: '5px' }}>Last Working / Cancellation Date (Optional)</label>
+              <input type="date" value={cancellationDate} onChange={e => setCancellationDate(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }} />
+              <small style={{ color: '#64748b' }}>Is date tak worker count hoga; is ke baad active sheets mein count nahi hoga.</small>
+            </div>
+            <div>
               <label style={{ fontSize: '12px', fontWeight: 'bold', display: 'block', marginBottom: '5px' }}>Full Name *</label>
               <input type="text" value={name} onChange={e => setName(e.target.value)} placeholder="Worker Name" style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }} required />
             </div>
@@ -7509,7 +7541,7 @@ await handleSingleAttendanceChange(
           {(userRole.is_admin&&workerDirectoryFilter==='departments'?workers:filteredWorkers).filter(w=>{const d=(String(w.department||'')+' '+String(w.designation||'')).toLowerCase();return workerDirectoryFilter==='all'||workerDirectoryFilter==='departments'||(workerDirectoryFilter==='steel'&&d.includes('steel'))||(workerDirectoryFilter==='carpenter'&&d.includes('carpenter'));}).map((w, index) => (
             <tr key={w.id} style={{ borderBottom: '1px solid #e2e8f0' }}>
               <td style={{ padding: '10px', fontWeight: 700, color: '#475569' }}>{index + 1}</td>
-              <td style={{ padding: '10px', fontWeight: 'bold' }}>#{w.worker_id || w.id} - {w.name}</td>
+              <td style={{ padding: '10px', fontWeight: 'bold' }}>#{w.worker_id || w.id} - {w.name}{w.cancellation_date && <div style={{ marginTop: 4, fontSize: 11, color: '#b91c1c', fontWeight: 800 }}>CANCELLED · Last working: {String(w.cancellation_date).slice(0,10)}</div>}</td>
               <td style={{ padding: '10px' }}>{w.department} <br/><span style={{fontSize: '11px', color: '#64748b'}}>{w.designation || 'Worker'}</span></td>
               <td style={{ padding: '10px' }}>{w.monthly_salary} {w.currency || selectedCurrency}</td>
               <td style={{ padding: '10px', minWidth: 220 }}>
@@ -7563,7 +7595,7 @@ await handleSingleAttendanceChange(
        a.date === selectedTimesheetDate
      ) || {};
 
-   const reportWorkers = (userRole.is_admin ? workers : filteredWorkers).filter(w => {
+   const reportWorkers = (userRole.is_admin ? workers : filteredWorkers).filter(w => workerActiveOnDate(w, selectedTimesheetDate) && (!w.joining_date || selectedTimesheetDate >= String(w.joining_date).slice(0, 10))).filter(w => {
      const deptScope = userRole.is_admin ? selectedDeptFilter : userRole.assigned_department;
      const siteScope = userRole.is_admin ? selectedSiteFilter : userRole.assigned_site;
      const deptMatch = !deptScope || deptScope === 'All' ||
@@ -9179,7 +9211,7 @@ accruedDays = Math.min(60, Math.max(0, balance)).toFixed(1);
       {(() => {
         const reportDepartment = userRole.is_admin ? selectedDeptFilter : userRole.assigned_department;
         const reportSite = userRole.is_admin ? selectedSiteFilter : userRole.assigned_site;
-        const reportWorkers = (userRole.is_admin ? workers : filteredWorkers).filter(w => {
+        const reportWorkers = (userRole.is_admin ? workers : filteredWorkers).filter(w => workerActiveInRange(w, monthlyTimesheetStartDate, monthlyTimesheetEndDate) && (!w.joining_date || String(w.joining_date).slice(0,10) <= monthlyTimesheetEndDate)).filter(w => {
           const matchesDept = reportDepartment === 'All' || !reportDepartment || String(w.department || '').trim().toLowerCase() === String(reportDepartment).trim().toLowerCase();
           const matchesSite = reportSite === 'All' || !reportSite || attendance.some(a => String(a.worker_id) === String(w.id) && String(a.date || '').slice(0,10) >= monthlyTimesheetStartDate && String(a.date || '').slice(0,10) <= monthlyTimesheetEndDate && String(a.work_site || a.site || '').trim().toLowerCase() === String(reportSite).trim().toLowerCase());
           const matchesSearch = !timesheetSearchQuery || String(w.id).toLowerCase().includes(timesheetSearchQuery.toLowerCase()) || String(w.name || '').toLowerCase().includes(timesheetSearchQuery.toLowerCase());
@@ -9191,7 +9223,7 @@ accruedDays = Math.min(60, Math.max(0, balance)).toFixed(1);
           const workerId = String(a.worker_id);
           const date = String(a.date || '').slice(0, 10);
           const worker = workerMap.get(workerId);
-          if (!worker || date < monthlyTimesheetStartDate || date > monthlyTimesheetEndDate) return;
+          if (!worker || date < monthlyTimesheetStartDate || date > monthlyTimesheetEndDate || !workerActiveOnDate(worker, date)) return;
           const joinDate = String(worker.joining_date || '').slice(0, 10);
           if (joinDate && date < joinDate) return;
           uniqueRows.set(`${workerId}-${date}`, a);
