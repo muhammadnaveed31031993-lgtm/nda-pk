@@ -5726,13 +5726,11 @@ async function handleBulkExtraOT(e) {
   });
   if (!candidates.length) return alert('Selected Department / Designation ya Worker ID ke mutabiq koi worker nahi mila.');
   const existingByWorker = new Map(attendance.filter(a => String(a.date || '').slice(0, 10) === selectedTimesheetDate).map(a => [String(a.worker_id), a]));
-  const selectedSiteKey = normalize(bulkExtraOTSite);
   const eligible = candidates.filter(w => {
     const row = existingByWorker.get(String(w.id));
-    // Site is a mandatory scope, even when Worker IDs are entered.
-    const workerAttendanceSite = normalize(row?.work_site || row?.site);
-    const sameSite = workerAttendanceSite === selectedSiteKey;
-    return sameSite && row && isPresentAttendanceStatus(row.status) && !getAnnualLeaveForWorker(w.id, selectedTimesheetDate);
+    // Attendance can be recorded at any site. Extra OT Site is stored separately
+    // and must never replace the worker's original attendance site.
+    return !!row && isPresentAttendanceStatus(row.status) && !getAnnualLeaveForWorker(w.id, selectedTimesheetDate);
   });
   const skipped = candidates.length - eligible.length;
   if (!eligible.length) return alert('Selected date par in workers ki Present attendance nahi mili. Pehle attendance save karein; Extra OT sirf Present / Holiday Present workers ko diya jayega.');
@@ -5761,10 +5759,10 @@ async function handleBulkExtraOT(e) {
   } finally { setBulkExtraOTSaving(false); }
 }
 
-// Correct accidental cross-site Extra OT assignments without touching the selected site's valid workers.
+// Remove the selected Extra OT Site assignment for the selected worker group, regardless of attendance site.
 async function handleRemoveExtraOTFromOtherSites() {
   if (!userRole.is_admin) return alert('Extra OT remove sirf Admin kar sakta hai.');
-  if (!requireHrEditMode('Remove Extra OT from other sites')) return;
+  if (!requireHrEditMode('Remove selected Extra OT assignment')) return;
   if (!selectedTimesheetDate || !bulkExtraOTSite) return alert('Date aur Extra OT site select karein.');
   if (isPayrollDateClosed(selectedTimesheetDate)) return alert('Yeh salary period close hai. Admin pehle period reopen kare.');
   const normalize = value => String(value || '').normalize('NFKC').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
@@ -5782,12 +5780,11 @@ async function handleRemoveExtraOTFromOtherSites() {
   const rowsByWorker = new Map(attendance.filter(a => String(a.date || '').slice(0, 10) === selectedTimesheetDate).map(a => [String(a.worker_id), a]));
   const toRemove = candidates.map(w => ({ worker: w, row: rowsByWorker.get(String(w.id)) })).filter(({ row }) => {
     if (!row || !(Number(row.extra_ot_hours) > 0)) return false;
-    const awardedSite = normalize(row.extra_ot_site || row.work_site || row.site);
-    const actualAttendanceSite = normalize(row.work_site || row.site);
-    return awardedSite === selectedSiteKey && actualAttendanceSite !== selectedSiteKey;
+    const awardedSite = normalize(row.extra_ot_site);
+    return awardedSite === selectedSiteKey;
   });
-  if (!toRemove.length) return alert('Is date par selected OT site ke naam se doosri sites ke workers ko koi Extra OT nahi mila.');
-  if (!window.confirm(`${toRemove.length} worker(s) ke doosri sites wale Extra OT ko remove karna hai? Selected ${bulkExtraOTSite} site ke workers ka OT safe rahega.`)) return;
+  if (!toRemove.length) return alert('Selected date aur Extra OT Site par selected workers ka koi Extra OT record nahi mila.');
+  if (!window.confirm(`${toRemove.length} selected worker(s) ka ${bulkExtraOTSite} Extra OT remove karna hai? Normal OT, Contract OT aur original attendance site change nahi honge.`)) return;
   setBulkExtraOTSaving(true);
   try {
     const records = toRemove.map(({ worker, row }) => ({
@@ -5805,9 +5802,9 @@ async function handleRemoveExtraOTFromOtherSites() {
       const { error } = await supabase.from('attendance').upsert(records.slice(i, i + 500), { onConflict: 'worker_id,date' });
       if (error) throw error;
     }
-    void logActivity('Remove cross-site Extra OT', `${selectedTimesheetDate}: removed ${records.length} worker(s); Extra OT site ${bulkExtraOTSite}; department ${bulkExtraOTDepartment}; designation ${bulkExtraOTDesignation}; IDs ${enteredIds.join(', ')}`);
+    void logActivity('Remove selected Extra OT', `${selectedTimesheetDate}: removed ${records.length} worker(s); Extra OT site ${bulkExtraOTSite}; department ${bulkExtraOTDepartment}; designation ${bulkExtraOTDesignation}; IDs ${enteredIds.join(', ')}`);
     await fetchAttendance();
-    alert(`Doosri sites ke ${records.length} worker(s) ka Extra OT remove ho gaya. ${bulkExtraOTSite} site ke workers ka Extra OT change nahi kiya.`);
+    alert(`Selected Extra OT Site (${bulkExtraOTSite}) ke ${records.length} worker(s) ka Extra OT remove ho gaya. Original attendance sites aur Normal / Contract OT change nahi huay.`);
   } catch (err) {
     alert('Extra OT remove nahi hua: ' + (err?.message || String(err)));
   } finally { setBulkExtraOTSaving(false); }
@@ -6093,7 +6090,8 @@ const absentCountForDate = Object.values(latestAttendanceMap).filter(
       String(a.worker_id) === String(worker.id) &&
       String(a.date || '').slice(0, 10) >= selectedStartDate &&
       String(a.date || '').slice(0, 10) <= selectedEndDate &&
-      String(a.work_site || a.site || '').trim().toLowerCase() === siteScope
+      (String(a.work_site || a.site || '').trim().toLowerCase() === siteScope ||
+       (Number(a.extra_ot_hours) > 0 && String(a.extra_ot_site || '').trim().toLowerCase() === siteScope))
     );
     const cancellationDate = workerCancellationDate(worker);
     const salaryMonthOverlap = !cancellationDate || cancellationDate >= salaryMonthStartDate;
@@ -6144,10 +6142,9 @@ const absentCountForDate = Object.values(latestAttendanceMap).filter(
     const normalOTTotal = otRecords.reduce((total, record) => total + (isPresentAttendanceStatus(record.status) && !getAnnualLeaveForWorker(worker.id, record.date) ? (Number(record.overtime_hours) || 0) : 0), 0);
     const contractOTTotal = otRecords.reduce((total, record) => total + (isPresentAttendanceStatus(record.status) && !getAnnualLeaveForWorker(worker.id, record.date) ? (Number(record.contract_overtime_hours) || 0) : 0), 0);
 
-    const extraOTTotal = otRecords.reduce((total, record) => {
-      if (!isPresentAttendanceStatus(record.status) || getAnnualLeaveForWorker(worker.id, record.date)) return total;
-      return total + (Number(record.extra_ot_hours) || 0);
-    }, 0);
+    const extraOTRecords = otRecords.filter(record => isPresentAttendanceStatus(record.status) && !getAnnualLeaveForWorker(worker.id, record.date) && Number(record.extra_ot_hours) > 0);
+    const extraOTTotal = extraOTRecords.reduce((total, record) => total + (Number(record.extra_ot_hours) || 0), 0);
+    const extraOTSites = [...new Set(extraOTRecords.map(record => String(record.extra_ot_site || '').trim()).filter(Boolean))];
 
     const monthlySal = Number(
       worker.monthly_salary ||
@@ -6168,6 +6165,7 @@ const absentCountForDate = Object.values(latestAttendanceMap).filter(
       normalOT: normalOTTotal,
       contractOT: contractOTTotal,
       extraOT: extraOTTotal,
+      extraOTSites,
       baseSalary,
       otSalary,
       totalPayable,
@@ -7152,7 +7150,7 @@ style={{
   {bulkOpenSection === 'extraOT' && <div style={{ padding: 14, borderTop: '1px solid #e2e8f0' }}>
     <form onSubmit={handleBulkExtraOT} style={{ padding: 16, border: '2px solid #c4b5fd', borderRadius: 10, background: '#f5f3ff' }}>
       <h3 style={{ margin: '0 0 7px', color: '#5b21b6' }}>🎁 Management Extra OT — Department / Designation / Worker IDs</h3>
-      <p style={{ margin: '0 0 12px', fontSize: 12, color: '#475569' }}>Department aur Designation select karke poore group ko Extra OT dein, ya Worker IDs box mein IDs likhein. Site lazmi match hogi: sirf selected date ki attendance mein isi site par Present / Holiday Present workers update honge; doosri sites ke workers skip honge. Worker IDs dene par bhi site restriction apply rahegi. Normal OT aur Contract OT alag mehfooz rahenge.</p>
+      <p style={{ margin: '0 0 12px', fontSize: 12, color: '#475569' }}>Department aur Designation select karke poore group ko Extra OT dein, ya Worker IDs box mein IDs likhein. Selected date par kisi bhi site ki Present / Holiday Present attendance walay workers ko Extra OT milega. Extra OT Site alag save hogi; original attendance site change nahi hogi. Attendance na ho to worker skip hoga. Normal OT aur Contract OT alag mehfooz rahenge.</p>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(175px,1fr))', gap: 12 }}>
         <div><label style={{ display: 'block', fontSize: 12, fontWeight: 800 }}>Extra OT Date</label><input type="date" value={selectedTimesheetDate} onChange={e => setSelectedTimesheetDate(e.target.value)} required style={{ ...fieldStyle, marginTop: 5 }} /></div>
         <div><label style={{ display: 'block', fontSize: 12, fontWeight: 800 }}>Extra OT Site</label><select value={bulkExtraOTSite} onChange={e => setBulkExtraOTSite(e.target.value)} required style={{ ...fieldStyle, marginTop: 5 }}>{sitesList.map(site => <option key={site} value={site}>{site}</option>)}</select></div>
@@ -7162,8 +7160,8 @@ style={{
         <div style={{ gridColumn: '1 / -1' }}><label style={{ display: 'block', fontSize: 12, fontWeight: 800 }}>Worker ID(s) — optional, multiple IDs allowed</label><textarea value={bulkExtraOTWorkerIds} onChange={e => setBulkExtraOTWorkerIds(e.target.value)} placeholder="Example: 101, 105, 118 (ya har ID alag line mein)" rows={2} style={{ ...fieldStyle, width: '100%', boxSizing: 'border-box', marginTop: 5, resize: 'vertical' }} /></div>
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 12 }}>
-        <button type="submit" disabled={bulkExtraOTSaving || !userRole.is_admin} style={{ padding: '10px 16px', border: 0, borderRadius: 7, background: '#6d28d9', color: '#fff', fontWeight: 800, cursor: 'pointer', opacity: bulkExtraOTSaving || !userRole.is_admin ? .55 : 1 }}>{bulkExtraOTSaving ? 'Saving Extra OT…' : 'Apply Extra OT — Selected Site Only'}</button>
-        <button type="button" onClick={handleRemoveExtraOTFromOtherSites} disabled={bulkExtraOTSaving || !userRole.is_admin} style={{ padding: '10px 16px', border: '1px solid #b91c1c', borderRadius: 7, background: '#fff', color: '#b91c1c', fontWeight: 800, cursor: 'pointer', opacity: bulkExtraOTSaving || !userRole.is_admin ? .55 : 1 }}>{bulkExtraOTSaving ? 'Please wait…' : 'Remove Extra OT from Other Sites'}</button>
+        <button type="submit" disabled={bulkExtraOTSaving || !userRole.is_admin} style={{ padding: '10px 16px', border: 0, borderRadius: 7, background: '#6d28d9', color: '#fff', fontWeight: 800, cursor: 'pointer', opacity: bulkExtraOTSaving || !userRole.is_admin ? .55 : 1 }}>{bulkExtraOTSaving ? 'Saving Extra OT…' : 'Apply Extra OT — Selected Workers'}</button>
+        <button type="button" onClick={handleRemoveExtraOTFromOtherSites} disabled={bulkExtraOTSaving || !userRole.is_admin} style={{ padding: '10px 16px', border: '1px solid #b91c1c', borderRadius: 7, background: '#fff', color: '#b91c1c', fontWeight: 800, cursor: 'pointer', opacity: bulkExtraOTSaving || !userRole.is_admin ? .55 : 1 }}>{bulkExtraOTSaving ? 'Please wait…' : 'Remove Extra OT for Selected Workers'}</button>
       </div>
     </form>
   </div>}
@@ -8176,6 +8174,7 @@ const workerSite = record.site || record.work_site || '';
             <th style={{ border: '1px solid #94a3b8', padding: '9px' }}>Payable Days</th>
             <th style={{ border: '1px solid #94a3b8', padding: '9px' }}>Total Overtime</th>
             <th style={{ border: '1px solid #94a3b8', padding: '9px' }}>Extra OT Hours</th>
+            <th style={{ border: '1px solid #94a3b8', padding: '9px' }}>Extra OT Site</th>
             <th style={{ border: '1px solid #94a3b8', padding: '9px' }}>Overtime Pay</th>
             <th style={{ border: '1px solid #94a3b8', padding: '9px' }}>Salary Pay</th>
             <th style={{ border: '1px solid #94a3b8', padding: '9px' }}>Total Salary</th>
@@ -8210,6 +8209,7 @@ const workerSite = record.site || record.work_site || '';
                 <td style={{ border: '1px solid #cbd5e1', padding: '8px', color: '#b45309', fontWeight: 700 }}>
                   {Number(s.extraOT || 0)} hrs
                 </td>
+                <td style={{ border: '1px solid #cbd5e1', padding: '8px', fontSize: 11 }}>{(s.extraOTSites || []).join(', ') || '—'}</td>
                 <td style={{ border: '1px solid #cbd5e1', padding: '8px' }}>
                   {Math.round(overtimePay).toLocaleString()} {selectedCurrency}
                 </td>
@@ -8230,7 +8230,7 @@ const workerSite = record.site || record.work_site || '';
         <tfoot>
           <tr style={{ backgroundColor: '#f1f5f9', fontWeight: 'bold' }}>
             <td
-              colSpan={8}
+              colSpan={9}
               style={{
                 border: '1px solid #94a3b8',
                 padding: '10px',
@@ -8271,7 +8271,7 @@ const workerSite = record.site || record.work_site || '';
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', minWidth: 1120, borderCollapse: 'collapse', textAlign: 'center', fontSize: 12 }}>
             <thead><tr style={{ background: '#e2e8f0' }}>
-              {['S.No','ID No','Worker Name','Monthly Salary','System OT','Extra OT','Office OT','Difference','Total OT','Salary Pay','OT Pay','Final Salary'].map((label, i) => <th key={label} style={{ border: '1px solid #94a3b8', padding: 8, whiteSpace: 'nowrap', background: i === 7 ? '#fef3c7' : undefined }}>{label}</th>)}
+              {['S.No','ID No','Worker Name','Monthly Salary','System OT','Extra OT','Extra OT Site','Office OT','Difference','Total OT','Salary Pay','OT Pay','Final Salary'].map((label, i) => <th key={label} style={{ border: '1px solid #94a3b8', padding: 8, whiteSpace: 'nowrap', background: i === 7 ? '#fef3c7' : undefined }}>{label}</th>)}
             </tr></thead>
             <tbody>
               {salaryData.map((worker, index) => {
@@ -8294,6 +8294,7 @@ const workerSite = record.site || record.work_site || '';
                   <td style={{ border: '1px solid #cbd5e1', padding: 7 }}>{money(worker.monthlySal)}</td>
                   <td style={{ border: '1px solid #cbd5e1', padding: 7 }}>{systemOT} hrs</td>
                   <td style={{ border: '1px solid #cbd5e1', padding: 7, color: '#b45309', fontWeight: 700 }}>{extraOT} hrs</td>
+                  <td style={{ border: '1px solid #cbd5e1', padding: 7, fontSize: 11 }}>{(worker.extraOTSites || []).join(', ') || '—'}</td>
                   <td style={{ border: '1px solid #cbd5e1', padding: 5 }}>
                     {userRole.is_admin ? <><input className="no-print" aria-label={`Office OT for ${worker.name}`} type="number" min="0" step="0.25" value={rawOfficeOT ?? ''} onChange={e => { const value = e.target.value; setOfficeOtRows(prev => ({ ...prev, [String(worker.id)]: value })); void saveOfficeOtRow(worker, value); }} placeholder={String(systemOT)} style={{ width: 82, padding: 6, border: '1px solid #94a3b8', borderRadius: 5, textAlign: 'center' }} onBlur={e => void saveOfficeOtRow(worker, e.target.value)}/><span className="office-ot-print-value" style={{ display: 'none' }}>{officeOT} hrs</span></> : (officeEntered ? officeOT : systemOT) + ' hrs'}
                   </td>
@@ -8304,10 +8305,10 @@ const workerSite = record.site || record.work_site || '';
                   <td style={{ border: '1px solid #cbd5e1', padding: 7, fontWeight: 900, fontSize: 13 }}>{money(finalSalary)}</td>
                 </tr>;
               })}
-              {!salaryData.length && <tr><td colSpan="12" style={{ padding: 15, textAlign: 'center' }}>Is payroll period mein koi worker nahi mila.</td></tr>}
+              {!salaryData.length && <tr><td colSpan="13" style={{ padding: 15, textAlign: 'center' }}>Is payroll period mein koi worker nahi mila.</td></tr>}
             </tbody>
             <tfoot><tr style={{ background: '#f1f5f9', fontWeight: 800 }}>
-              <td colSpan="8" style={{ border: '1px solid #94a3b8', padding: 9, textAlign: 'right' }}>GRAND TOTAL</td>
+              <td colSpan="9" style={{ border: '1px solid #94a3b8', padding: 9, textAlign: 'right' }}>GRAND TOTAL</td>
               <td style={{ border: '1px solid #94a3b8', padding: 9 }}>{salaryData.reduce((sum, worker) => { const sys = Number(worker.normalOT || 0) + Number(worker.contractOT || 0); const raw = officeOtRows[String(worker.id)]; return sum + (raw !== undefined && String(raw).trim() !== '' ? Number(raw) : sys) + Number(worker.extraOT || 0); }, 0)} hrs</td>
               <td style={{ border: '1px solid #94a3b8', padding: 9 }}>{salaryData.reduce((sum, worker) => sum + Number(worker.baseSalary || 0), 0).toLocaleString('en-US')} {selectedCurrency}</td>
               <td style={{ border: '1px solid #94a3b8', padding: 9 }}>{salaryData.reduce((sum, worker) => { const sys = Number(worker.normalOT || 0) + Number(worker.contractOT || 0); const raw = officeOtRows[String(worker.id)]; const total = (raw !== undefined && String(raw).trim() !== '' ? Number(raw) : sys) + Number(worker.extraOT || 0); return sum + total * (Number(worker.monthlySal || 0) / Math.max(1, salaryMonthDays) / 8) * 1.25; }, 0).toLocaleString('en-US')} {selectedCurrency}</td>
