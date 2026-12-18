@@ -2732,6 +2732,8 @@ export default function App() {
   const [officeOtError, setOfficeOtError] = useState('');
   const [officeOtSaveMessage, setOfficeOtSaveMessage] = useState('');
   const [workerDirectoryFilter, setWorkerDirectoryFilter] = useState('all');
+  const [showWorkersSummary, setShowWorkersSummary] = useState(false);
+  const [showTodayPresentInline, setShowTodayPresentInline] = useState(false);
   const [todayPresentDepartment, setTodayPresentDepartment] = useState('All');
   const [todayPresentDesignation, setTodayPresentDesignation] = useState('All');
   const [loading, setLoading] = useState(false);
@@ -6382,7 +6384,7 @@ const absentCountForDate = Object.values(latestAttendanceMap).filter(
       {/* NDA-PK CORPORATE SIDEBAR — existing tabs and handlers are retained */}
       <aside className="nda-sidebar" style={{background:'linear-gradient(180deg,#071d3d 0%,#0b2b55 100%)',color:'#fff',padding:'18px 14px',display:'flex',flexDirection:'column',gap:7,position:'fixed',left:0,top:86,bottom:0,width:278,overflowY:'auto',zIndex:30,boxSizing:'border-box',boxShadow:'5px 0 20px #071d3d18'}}>
         <div style={{display:'flex',alignItems:'center',gap:10,padding:'4px 7px 18px',borderBottom:'1px solid #ffffff35',marginBottom:8}}><img src="/nda-naveed-logo.png" alt="NDA-PK" style={{width:62,height:52,objectFit:'contain',background:'#fff',borderRadius:8}}/><div><b style={{fontSize:20,letterSpacing:1}}>NDA-PK</b><div style={{fontSize:11,color:'#dbeafe'}}>HR Management System</div></div></div>
-        {[['dashboard','⌂','Dashboard',userRole.is_admin||userRole.can_view_dashboard],['bulk','⚡','Bulk & OCR',userRole.is_admin||userRole.can_use_bulk],['workers','♙','Workers Directory',userRole.is_admin||userRole.can_view_workers||userRole.can_add_workers||userRole.can_edit_workers||userRole.can_delete_workers],['worker-summary','☷','Workers Summary',userRole.is_admin||userRole.can_view_workers||userRole.can_add_workers||userRole.can_edit_workers||userRole.can_delete_workers],['attendance','▣','Timesheet Entry',userRole.is_admin||userRole.can_view_timesheet||userRole.can_edit_timesheet],['daily-timesheet','▤','Daily Timesheet',userRole.is_admin||userRole.can_view_daily_timesheet||userRole.can_edit_timesheet],['today-present','✓','Today Present Workers',userRole.is_admin||userRole.can_view_daily_timesheet||userRole.can_edit_timesheet],['monthly-timesheet','▦','Monthly Timesheet',userRole.is_admin||userRole.can_view_timesheet||userRole.can_view_payroll],['changepass','⚿','Change Password',userRole.is_admin],['sites','⌖','Working Sites',userRole.is_admin],['departments','▥','Departments',userRole.is_admin],['designations','⚒','Designations',userRole.is_admin],['payroll','＄','Payroll',userRole.is_admin||userRole.can_view_payroll],['permissions','♙','Permissions',userRole.is_admin],['annualLeave','🌴','Annual Leave',userRole.is_admin],['data-cleanup','▧','Data Cleanup',userRole.is_admin]].filter(x=>x[3]).map(([id,ico,label])=><button key={id} onClick={()=>{setActiveTab(id);if(!userRole.is_admin) void logActivity('Viewed module', `Staff opened ${label}`);if(id==='monthly-timesheet'){setShowMonthlyTimesheetModal(true);void fetchHolidayDates();}}} style={{display:'flex',alignItems:'center',gap:13,textAlign:'left',padding:'10px 12px',border:0,borderRadius:11,background:activeTab===id?'linear-gradient(90deg,#0878f9,#1762d6)':'transparent',color:'#fff',fontWeight:activeTab===id?800:650,fontSize:14,cursor:'pointer',boxShadow:activeTab===id?'0 5px 14px #001b4b55':'none',minHeight:48}}><span style={{fontSize:25,width:36,height:36,flex:'0 0 36px',display:'inline-flex',alignItems:'center',justifyContent:'center',textAlign:'center',borderRadius:10,background:({dashboard:'#2563eb',bulk:'#7c3aed',workers:'#0891b2','worker-summary':'#0f766e',attendance:'#0d9488','daily-timesheet':'#0284c7','today-present':'#16a34a','monthly-timesheet':'#4f46e5','holiday-management':'#d97706',changepass:'#64748b',sites:'#0ea5e9',departments:'#16a34a',designations:'#9333ea',payroll:'#059669',permissions:'#db2777',annualLeave:'#65a30d','data-cleanup':'#dc2626'}[id]||'#475569'),color:'#fff',boxShadow:'0 2px 7px #0003'}}>{ico}</span><span>{label}</span></button>)}
+        {[['dashboard','⌂','Dashboard',userRole.is_admin||userRole.can_view_dashboard],['bulk','⚡','Bulk & OCR',userRole.is_admin||userRole.can_use_bulk],['workers','♙','Workers Directory',userRole.is_admin||userRole.can_view_workers||userRole.can_add_workers||userRole.can_edit_workers||userRole.can_delete_workers],['attendance','▣','Timesheet Entry',userRole.is_admin||userRole.can_view_timesheet||userRole.can_edit_timesheet],['daily-timesheet','▤','Daily Timesheet',userRole.is_admin||userRole.can_view_daily_timesheet||userRole.can_edit_timesheet],['monthly-timesheet','▦','Monthly Timesheet',userRole.is_admin||userRole.can_view_timesheet||userRole.can_view_payroll],['changepass','⚿','Change Password',userRole.is_admin],['sites','⌖','Working Sites',userRole.is_admin],['departments','▥','Departments',userRole.is_admin],['designations','⚒','Designations',userRole.is_admin],['payroll','＄','Payroll',userRole.is_admin||userRole.can_view_payroll],['permissions','♙','Permissions',userRole.is_admin],['annualLeave','🌴','Annual Leave',userRole.is_admin],['data-cleanup','▧','Data Cleanup',userRole.is_admin]].filter(x=>x[3]).map(([id,ico,label])=><button key={id} onClick={()=>{setActiveTab(id);if(!userRole.is_admin) void logActivity('Viewed module', `Staff opened ${label}`);if(id==='monthly-timesheet'){setShowMonthlyTimesheetModal(true);void fetchHolidayDates();}}} style={{display:'flex',alignItems:'center',gap:13,textAlign:'left',padding:'10px 12px',border:0,borderRadius:11,background:activeTab===id?'linear-gradient(90deg,#0878f9,#1762d6)':'transparent',color:'#fff',fontWeight:activeTab===id?800:650,fontSize:14,cursor:'pointer',boxShadow:activeTab===id?'0 5px 14px #001b4b55':'none',minHeight:48}}><span style={{fontSize:25,width:36,height:36,flex:'0 0 36px',display:'inline-flex',alignItems:'center',justifyContent:'center',textAlign:'center',borderRadius:10,background:({dashboard:'#2563eb',bulk:'#7c3aed',workers:'#0891b2','worker-summary':'#0f766e',attendance:'#0d9488','daily-timesheet':'#0284c7','today-present':'#16a34a','monthly-timesheet':'#4f46e5','holiday-management':'#d97706',changepass:'#64748b',sites:'#0ea5e9',departments:'#16a34a',designations:'#9333ea',payroll:'#059669',permissions:'#db2777',annualLeave:'#65a30d','data-cleanup':'#dc2626'}[id]||'#475569'),color:'#fff',boxShadow:'0 2px 7px #0003'}}>{ico}</span><span>{label}</span></button>)}
         <div style={{flex:1,minHeight:12}}/>
         <button onClick={handleLogout} style={{padding:'13px',background:'#dc2626',color:'#fff',border:0,borderRadius:10,fontWeight:800,fontSize:14,cursor:'pointer'}}>⇥ Logout</button>
       </aside>
@@ -7523,7 +7525,8 @@ await handleSingleAttendanceChange(
       <h3 style={{ margin: '0 0 15px 0' }}>👷 Workers Dictionary</h3>
       <div className="no-print" style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:14}}>
         {[['all','All Workers'],['steel','All Steel Fixers'],['carpenter','All Carpenters'],['departments','All Departments']].map(([key,label])=><button key={key} type="button" onClick={()=>setWorkerDirectoryFilter(key)} style={{padding:'9px 13px',border:0,borderRadius:8,background:workerDirectoryFilter===key?'#0b2d5c':'#e8eef8',color:workerDirectoryFilter===key?'#fff':'#17345f',fontWeight:800,cursor:'pointer'}}>{label}</button>)}
-        {userRole.is_admin && <button type="button" onClick={()=>printNdaPage('hr-workers-print', userRole.is_admin)} style={{padding:'9px 14px',border:0,borderRadius:8,background:'#b98519',color:'#fff',fontWeight:800,cursor:'pointer'}}>🖨️ Print / Save PDF</button>}
+        <button type="button" onClick={()=>setShowWorkersSummary(v=>!v)} style={{padding:'9px 13px',border:0,borderRadius:8,background:showWorkersSummary?'#0f766e':'#e0f2f1',color:showWorkersSummary?'#fff':'#115e59',fontWeight:800,cursor:'pointer'}}>☷ {showWorkersSummary?'Hide Workers Summary':'Workers Summary'}</button>
+        {userRole.is_admin && <button type="button" onClick={()=>printNdaPage(showWorkersSummary?'hr-workers-summary-print':'hr-workers-print', userRole.is_admin)} style={{padding:'9px 14px',border:0,borderRadius:8,background:'#b98519',color:'#fff',fontWeight:800,cursor:'pointer'}}>🖨️ Print / Save PDF</button>}
       </div>
       <div style={{fontSize:12,color:'#64748b',marginBottom:10}}>Selected list: <b>{({all:'All Workers',steel:'All Steel Fixers',carpenter:'All Carpenters',departments:'All Departments'})[workerDirectoryFilter]}</b> · {(userRole.is_admin&&workerDirectoryFilter==='departments'?workers:filteredWorkers).filter(w=>{const d=(String(w.department||'')+' '+String(w.designation||'')).toLowerCase();return workerDirectoryFilter==='all'||workerDirectoryFilter==='departments'||(workerDirectoryFilter==='steel'&&d.includes('steel'))||(workerDirectoryFilter==='carpenter'&&d.includes('carpenter'));}).length} workers</div>
       <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
@@ -7847,74 +7850,19 @@ await handleSingleAttendanceChange(
    );
  })()}
               
-       {/* WORKERS SUMMARY: compact dictionary sheet with five requested columns */}
-       {activeTab === 'worker-summary' && (userRole.is_admin || userRole.can_view_workers || userRole.can_add_workers || userRole.can_edit_workers || userRole.can_delete_workers) && (
-         <div id="hr-workers-summary-print" style={{background:'#fff',padding:20,borderRadius:10,boxShadow:'0 1px 3px rgba(0,0,0,.1)',overflowX:'auto'}}>
-           <div className="nda-page-print-brand"><img src="/nda-naveed-logo.png" alt="Logo"/></div>
-           <h2 style={{margin:'0 0 16px',color:'#0f2f55'}}>Workers Dictionary — Summary</h2>
-           {userRole.is_admin && <button type="button" onClick={()=>printNdaPage('hr-workers-summary-print', userRole.is_admin)} style={{marginBottom:14,padding:'9px 14px',border:0,borderRadius:7,background:'#b98519',color:'#fff',fontWeight:800,cursor:'pointer'}}>Print / Save PDF</button>}
-           <table style={{width:'100%',borderCollapse:'collapse',fontSize:13,textAlign:'left'}}>
-             <thead><tr style={{background:'#e2e8f0'}}>{['S.No','Name','ID No','Profession','Salary'].map(h=><th key={h} style={{padding:10,border:'1px solid #cbd5e1'}}>{h}</th>)}</tr></thead>
-             <tbody>{filteredWorkers.map((w,i)=><tr key={w.id}>
-               <td style={{padding:10,border:'1px solid #cbd5e1'}}>{i+1}</td>
-               <td style={{padding:10,border:'1px solid #cbd5e1',fontWeight:700}}>{w.name || w.worker_name || '—'}</td>
-               <td style={{padding:10,border:'1px solid #cbd5e1'}}>{w.worker_id || w.employee_id || w.id_no || w.id}</td>
-               <td style={{padding:10,border:'1px solid #cbd5e1'}}>{w.designation || '—'}</td>
-               <td style={{padding:10,border:'1px solid #cbd5e1'}}>{w.monthly_salary ?? '—'} {w.monthly_salary != null ? (w.currency || selectedCurrency) : ''}</td>
-             </tr>)}</tbody>
-           </table>
-           <p style={{fontSize:12,color:'#64748b',marginTop:10}}>Total workers: {filteredWorkers.length}</p>
-         </div>
-       )}
-
-        {/* TODAY PRESENT WORKERS: based only on attendance saved for the selected date */}
-        {activeTab === 'today-present' && (userRole.is_admin || userRole.can_view_daily_timesheet || userRole.can_edit_timesheet) && (() => {
-          const attendanceForSelectedDate = attendance.filter(a => String(a.date || '').slice(0, 10) === String(selectedTimesheetDate || '').slice(0, 10));
-          const latestByWorker = new Map();
-          attendanceForSelectedDate.forEach(a => latestByWorker.set(String(a.worker_id), a));
-          const presentWorkersForDate = filteredWorkers
-            .filter(w => workerActiveOnDate(w, selectedTimesheetDate) && (!w.joining_date || String(selectedTimesheetDate || '').slice(0, 10) >= String(w.joining_date).slice(0, 10)))
-            .filter(w => todayPresentDepartment === 'All' || String(w.department || '').trim().toLowerCase() === todayPresentDepartment.trim().toLowerCase())
-            .filter(w => todayPresentDesignation === 'All' || String(w.designation || '').trim().toLowerCase() === todayPresentDesignation.trim().toLowerCase())
-            .map(w => ({ worker: w, record: latestByWorker.get(String(w.id)) }))
-            .filter(x => x.record && isPresentAttendanceStatus(x.record.status) && !getAnnualLeaveForWorker(x.worker.id, selectedTimesheetDate));
-          const cell = {padding:'10px',border:'1px solid #cbd5e1',textAlign:'left'};
-          return <div style={{background:'#fff',padding:20,borderRadius:10,boxShadow:'0 1px 3px rgba(0,0,0,.1)'}}>
-            <h2 style={{margin:'0 0 16px',color:'#0f2f55'}}>✓ Today Present Workers</h2>
-            <div style={{display:'flex',gap:14,flexWrap:'wrap',alignItems:'end',marginBottom:18}}>
-              <label style={{display:'grid',gap:5,fontWeight:700,fontSize:13}}>Attendance Date
-                <input type="date" value={selectedTimesheetDate} onChange={e=>setSelectedTimesheetDate(e.target.value)} style={{padding:9,border:'1px solid #cbd5e1',borderRadius:6}} />
-              </label>
-              <label style={{display:'grid',gap:5,fontWeight:700,fontSize:13}}>Department
-                <select value={todayPresentDepartment} onChange={e=>setTodayPresentDepartment(e.target.value)} style={{minWidth:180,padding:9,border:'1px solid #cbd5e1',borderRadius:6}}>
-                  <option value="All">All Departments</option>
-                  {visibleDepartments.map(d=><option key={d} value={d}>{d}</option>)}
-                </select>
-              </label>
-              <label style={{display:'grid',gap:5,fontWeight:700,fontSize:13}}>Profession / Designation
-                <select value={todayPresentDesignation} onChange={e=>setTodayPresentDesignation(e.target.value)} style={{minWidth:190,padding:9,border:'1px solid #cbd5e1',borderRadius:6}}>
-                  <option value="All">All Professions</option>
-                  {designationsList.map(d=><option key={d} value={d}>{d}</option>)}
-                </select>
-              </label>
-              <div style={{padding:'9px 13px',background:'#ecfdf5',borderRadius:7,color:'#166534',fontWeight:800}}>Present: {presentWorkersForDate.length}</div>
-            </div>
-            <div style={{overflowX:'auto'}}><table style={{width:'100%',borderCollapse:'collapse',fontSize:13}}>
-              <thead><tr style={{background:'#e2e8f0'}}>
-                {['S.No','Name','ID No','Site Name','Status'].map(h=><th key={h} style={cell}>{h}</th>)}
-              </tr></thead>
-              <tbody>
-                {presentWorkersForDate.length ? presentWorkersForDate.map(({worker,record},i)=><tr key={worker.id}>
-                  <td style={cell}>{i+1}</td><td style={cell}>{worker.name || worker.worker_name || '—'}</td>
-                  <td style={cell}>{worker.worker_id || worker.employee_id || worker.id_no || worker.id}</td>
-                  <td style={cell}>{record.site || record.work_site || record.site_name || '—'}</td>
-                  <td style={{...cell,color:'#15803d',fontWeight:800}}>{record.status}</td>
-                </tr>) : <tr><td colSpan={5} style={{...cell,textAlign:'center',color:'#64748b',padding:22}}>Is date aur filters ke mutabiq koi present attendance record nahi mila.</td></tr>}
-              </tbody>
-            </table></div>
-            <p style={{fontSize:12,color:'#64748b',margin:'12px 0 0'}}>List selected date ki saved attendance se banti hai. Date badalne par usi din ke present workers show honge.</p>
-          </div>;
-        })()}
+        {activeTab === 'workers' && showWorkersSummary && (userRole.is_admin || userRole.can_view_workers || userRole.can_add_workers || userRole.can_edit_workers || userRole.can_delete_workers) && (
+          <div id="hr-workers-summary-print" style={{background:'#fff',padding:20,marginTop:18,borderRadius:10,boxShadow:'0 1px 3px rgba(0,0,0,.1)',overflowX:'auto'}}>
+            <div className="nda-page-print-brand"><img src="/nda-naveed-logo.png" alt="Logo"/></div>
+            <h2 style={{margin:'0 0 16px',color:'#0f2f55'}}>Workers Dictionary — Summary</h2>
+            <table style={{width:'100%',borderCollapse:'collapse',fontSize:13,textAlign:'left'}}>
+              <thead><tr style={{background:'#e2e8f0'}}>{['S.No','Name','ID No','Profession','Salary'].map(h=><th key={h} style={{padding:10,border:'1px solid #cbd5e1'}}>{h}</th>)}</tr></thead>
+              <tbody>{(userRole.is_admin && workerDirectoryFilter==='departments' ? workers : filteredWorkers).filter(w=>{const d=(String(w.department||'')+' '+String(w.designation||'')).toLowerCase();return workerDirectoryFilter==='all'||workerDirectoryFilter==='departments'||(workerDirectoryFilter==='steel'&&d.includes('steel'))||(workerDirectoryFilter==='carpenter'&&d.includes('carpenter'));}).map((w,i)=><tr key={w.id}>
+                <td style={{padding:10,border:'1px solid #cbd5e1'}}>{i+1}</td><td style={{padding:10,border:'1px solid #cbd5e1',fontWeight:700}}>{w.name || w.worker_name || '—'}</td><td style={{padding:10,border:'1px solid #cbd5e1'}}>{w.worker_id || w.employee_id || w.id_no || w.id}</td><td style={{padding:10,border:'1px solid #cbd5e1'}}>{w.designation || '—'}</td><td style={{padding:10,border:'1px solid #cbd5e1'}}>{w.monthly_salary ?? '—'} {w.monthly_salary != null ? (w.currency || selectedCurrency) : ''}</td>
+              </tr>)}</tbody>
+            </table>
+            <p style={{fontSize:12,color:'#64748b',marginTop:10}}>Total workers: {(userRole.is_admin && workerDirectoryFilter==='departments' ? workers : filteredWorkers).length}</p>
+          </div>
+        )}
 
         {/* TAB: DAILY TIMESHEET */}
         {activeTab === 'daily-timesheet'  && (userRole.is_admin || userRole.can_view_daily_timesheet || userRole.can_edit_timesheet) && (
@@ -7959,7 +7907,25 @@ await handleSingleAttendanceChange(
                 <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '5px' }}>Department</label>
                 <div style={{ padding: '9px', minWidth: '180px', border: '1px solid #cbd5e1', borderRadius: '5px', background: '#f8fafc' }}>{userRole.is_admin ? selectedDeptFilter : userRole.assigned_department}</div>
               </div>
+              <div style={{alignSelf:'end'}}>
+                <button type="button" onClick={()=>setShowTodayPresentInline(v=>!v)} style={{padding:'10px 14px',border:0,borderRadius:6,background:showTodayPresentInline?'#166534':'#e0f2fe',color:showTodayPresentInline?'#fff':'#075985',fontWeight:800,cursor:'pointer'}}>✓ {showTodayPresentInline?'Hide':'Today Present Workers'}</button>
+              </div>
             </div>
+
+            {showTodayPresentInline && (() => {
+              const dayRows = attendance.filter(a=>String(a.date||'').slice(0,10)===String(selectedTimesheetDate||'').slice(0,10));
+              const latest = new Map(); dayRows.forEach(a=>latest.set(String(a.worker_id),a));
+              const rows = filteredWorkers.filter(w=>workerActiveOnDate(w,selectedTimesheetDate)&&(!w.joining_date||String(selectedTimesheetDate).slice(0,10)>=String(w.joining_date).slice(0,10)))
+                .filter(w=>userRole.is_admin ? (selectedDeptFilter==='All'||String(w.department||'').toLowerCase()===String(selectedDeptFilter).toLowerCase()) : (userRole.assigned_department==='All'||String(w.department||'').toLowerCase()===String(userRole.assigned_department).toLowerCase()))
+                .map(w=>({worker:w,record:latest.get(String(w.id))})).filter(x=>x.record&&isPresentAttendanceStatus(x.record.status)&&!getAnnualLeaveForWorker(x.worker.id,selectedTimesheetDate)&&(userRole.is_admin?(selectedSiteFilter==='All'||String(x.record.site||x.record.work_site||x.record.site_name||'').trim().toLowerCase()===String(selectedSiteFilter).trim().toLowerCase()):(userRole.assigned_site==='All'||String(x.record.site||x.record.work_site||x.record.site_name||'').trim().toLowerCase()===String(userRole.assigned_site).trim().toLowerCase())));
+              const c={padding:9,border:'1px solid #cbd5e1',textAlign:'left'};
+              return <div style={{margin:'0 0 18px',padding:14,border:'1px solid #bbf7d0',borderRadius:8,background:'#f0fdf4'}}>
+                <div style={{fontWeight:800,color:'#166534',marginBottom:10}}>Present Workers — {selectedTimesheetDate} · {rows.length} workers</div>
+                <div style={{overflowX:'auto'}}><table style={{width:'100%',borderCollapse:'collapse',fontSize:13}}><thead><tr style={{background:'#dcfce7'}}>{['S.No','Name','ID No','Site Name','Status'].map(h=><th key={h} style={c}>{h}</th>)}</tr></thead>
+                  <tbody>{rows.length?rows.map(({worker,record},i)=><tr key={worker.id}><td style={c}>{i+1}</td><td style={c}>{worker.name||worker.worker_name||'—'}</td><td style={c}>{worker.worker_id||worker.employee_id||worker.id_no||worker.id}</td><td style={c}>{record.site||record.work_site||record.site_name||'—'}</td><td style={{...c,color:'#15803d',fontWeight:800}}>{record.status}</td></tr>):<tr><td colSpan={5} style={{...c,textAlign:'center'}}>Is date ki saved attendance mein koi present worker nahi mila.</td></tr>}</tbody>
+                </table></div>
+              </div>;
+            })()}
 
             <div style={{ overflowX: 'auto', marginTop: '20px' }}>
               <table style={{
