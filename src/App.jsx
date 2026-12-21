@@ -2841,6 +2841,7 @@ async function saveOfficeOtComparison() {
 
   // Data States
   const [workers, setWorkers] = useState([]);
+  const [archivedWorkers, setArchivedWorkers] = useState([]);
   const [attendance, setAttendance] = useState([]);
   const [permissionsList, setPermissionsList] = useState([]);
   const [personalDocs, setPersonalDocs] = useState([]);
@@ -3970,7 +3971,10 @@ async function handleDeleteDesignation() {
     }
     const { data, error } = await query;
     if (error) console.error('Workers load error:', error.message);
-    setWorkers(data || []);
+    const allWorkers = data || [];
+    // Archived workers stay in the database for history, but never enter active sheets.
+    setWorkers(allWorkers.filter(w => w.is_archived !== true));
+    setArchivedWorkers(allWorkers.filter(w => w.is_archived === true));
     setLoading(false);
   }
 
@@ -4929,19 +4933,33 @@ async function removeDashboardHoliday(date) {
   }
 
   async function handleDeleteWorker(id) {
-    if (!requireHrEditMode('Worker delete')) return;
-
-    if (!userRole.is_admin && !userRole.can_delete_workers) {
-      return alert('Permission denied!');
-    }
+    if (!requireHrEditMode('Worker archive')) return;
+    if (!userRole.is_admin && !userRole.can_delete_workers) return alert('Permission denied!');
     if (!userRole.is_admin && !filteredWorkers.some(w => String(w.id) === String(id))) {
-      return alert('Aap sirf apne assigned department/site ke workers delete kar sakte hain.');
+      return alert('Aap sirf apne assigned department/site ke workers archive kar sakte hain.');
     }
-    if (window.confirm(`Delete Worker #${id}?`)) {
-      const { error } = await supabase.from('workers').delete().eq('id', id);
-      if (error) alert('Error: ' + error.message);
-      else fetchWorkers();
-    }
+    const worker = workers.find(w => String(w.id) === String(id));
+    if (!worker) return;
+    if (!window.confirm(`Move ${worker.name || 'this worker'} to Deleted Workers Archive?
+Attendance and salary history will be kept.`)) return;
+    const { error } = await supabase.from('workers').update({ is_archived: true }).eq('id', id);
+    if (error) alert('Archive error: ' + error.message + '\nPlease run the archive SQL migration first.');
+    else { await fetchWorkers(); if (editingWorkerId === id) setEditingWorkerId(null); }
+  }
+
+  async function handleRestoreWorker(id) {
+    if (!userRole.is_admin) return alert('Only admin can restore workers.');
+    const { error } = await supabase.from('workers').update({ is_archived: false }).eq('id', id);
+    if (error) alert('Restore error: ' + error.message);
+    else await fetchWorkers();
+  }
+
+  async function handlePermanentDeleteArchivedWorker(worker) {
+    if (!userRole.is_admin) return alert('Only admin can permanently delete workers.');
+    if (!window.confirm(`PERMANENTLY DELETE ${worker.name || 'this worker'} (#${worker.worker_id || worker.id})? This cannot be undone. Related records may prevent deletion.`)) return;
+    const { error } = await supabase.from('workers').delete().eq('id', worker.id).eq('is_archived', true);
+    if (error) alert('Permanent delete failed: ' + error.message + '\nRelated attendance/payroll records may be linked. No history was removed.');
+    else await fetchWorkers();
   }
 
   function handleStartEditWorker(worker) {
@@ -6384,7 +6402,7 @@ const absentCountForDate = Object.values(latestAttendanceMap).filter(
       {/* NDA-PK CORPORATE SIDEBAR — existing tabs and handlers are retained */}
       <aside className="nda-sidebar" style={{background:'linear-gradient(180deg,#071d3d 0%,#0b2b55 100%)',color:'#fff',padding:'18px 14px',display:'flex',flexDirection:'column',gap:7,position:'fixed',left:0,top:86,bottom:0,width:278,overflowY:'auto',zIndex:30,boxSizing:'border-box',boxShadow:'5px 0 20px #071d3d18'}}>
         <div style={{display:'flex',alignItems:'center',gap:10,padding:'4px 7px 18px',borderBottom:'1px solid #ffffff35',marginBottom:8}}><img src="/nda-naveed-logo.png" alt="NDA-PK" style={{width:62,height:52,objectFit:'contain',background:'#fff',borderRadius:8}}/><div><b style={{fontSize:20,letterSpacing:1}}>NDA-PK</b><div style={{fontSize:11,color:'#dbeafe'}}>HR Management System</div></div></div>
-        {[['dashboard','⌂','Dashboard',userRole.is_admin||userRole.can_view_dashboard],['bulk','⚡','Bulk & OCR',userRole.is_admin||userRole.can_use_bulk],['workers','♙','Workers Directory',userRole.is_admin||userRole.can_view_workers||userRole.can_add_workers||userRole.can_edit_workers||userRole.can_delete_workers],['attendance','▣','Timesheet Entry',userRole.is_admin||userRole.can_view_timesheet||userRole.can_edit_timesheet],['daily-timesheet','▤','Daily Timesheet',userRole.is_admin||userRole.can_view_daily_timesheet||userRole.can_edit_timesheet],['monthly-timesheet','▦','Monthly Timesheet',userRole.is_admin||userRole.can_view_timesheet||userRole.can_view_payroll],['changepass','⚿','Change Password',userRole.is_admin],['sites','⌖','Working Sites',userRole.is_admin],['departments','▥','Departments',userRole.is_admin],['designations','⚒','Designations',userRole.is_admin],['payroll','＄','Payroll',userRole.is_admin||userRole.can_view_payroll],['permissions','♙','Permissions',userRole.is_admin],['annualLeave','🌴','Annual Leave',userRole.is_admin],['data-cleanup','▧','Data Cleanup',userRole.is_admin]].filter(x=>x[3]).map(([id,ico,label])=><button key={id} onClick={()=>{setActiveTab(id);if(!userRole.is_admin) void logActivity('Viewed module', `Staff opened ${label}`);if(id==='monthly-timesheet'){setShowMonthlyTimesheetModal(true);void fetchHolidayDates();}}} style={{display:'flex',alignItems:'center',gap:13,textAlign:'left',padding:'10px 12px',border:0,borderRadius:11,background:activeTab===id?'linear-gradient(90deg,#0878f9,#1762d6)':'transparent',color:'#fff',fontWeight:activeTab===id?800:650,fontSize:14,cursor:'pointer',boxShadow:activeTab===id?'0 5px 14px #001b4b55':'none',minHeight:48}}><span style={{fontSize:25,width:36,height:36,flex:'0 0 36px',display:'inline-flex',alignItems:'center',justifyContent:'center',textAlign:'center',borderRadius:10,background:({dashboard:'#2563eb',bulk:'#7c3aed',workers:'#0891b2','worker-summary':'#0f766e',attendance:'#0d9488','daily-timesheet':'#0284c7','today-present':'#16a34a','monthly-timesheet':'#4f46e5','holiday-management':'#d97706',changepass:'#64748b',sites:'#0ea5e9',departments:'#16a34a',designations:'#9333ea',payroll:'#059669',permissions:'#db2777',annualLeave:'#65a30d','data-cleanup':'#dc2626'}[id]||'#475569'),color:'#fff',boxShadow:'0 2px 7px #0003'}}>{ico}</span><span>{label}</span></button>)}
+        {[['dashboard','⌂','Dashboard',userRole.is_admin||userRole.can_view_dashboard],['bulk','⚡','Bulk & OCR',userRole.is_admin||userRole.can_use_bulk],['workers','♙','Workers Directory',userRole.is_admin||userRole.can_view_workers||userRole.can_add_workers||userRole.can_edit_workers||userRole.can_delete_workers],['worker-archive','▣','Deleted Workers Archive',userRole.is_admin],['attendance','▣','Timesheet Entry',userRole.is_admin||userRole.can_view_timesheet||userRole.can_edit_timesheet],['daily-timesheet','▤','Daily Timesheet',userRole.is_admin||userRole.can_view_daily_timesheet||userRole.can_edit_timesheet],['monthly-timesheet','▦','Monthly Timesheet',userRole.is_admin||userRole.can_view_timesheet||userRole.can_view_payroll],['changepass','⚿','Change Password',userRole.is_admin],['sites','⌖','Working Sites',userRole.is_admin],['departments','▥','Departments',userRole.is_admin],['designations','⚒','Designations',userRole.is_admin],['payroll','＄','Payroll',userRole.is_admin||userRole.can_view_payroll],['permissions','♙','Permissions',userRole.is_admin],['annualLeave','🌴','Annual Leave',userRole.is_admin],['data-cleanup','▧','Data Cleanup',userRole.is_admin]].filter(x=>x[3]).map(([id,ico,label])=><button key={id} onClick={()=>{setActiveTab(id);if(!userRole.is_admin) void logActivity('Viewed module', `Staff opened ${label}`);if(id==='monthly-timesheet'){setShowMonthlyTimesheetModal(true);void fetchHolidayDates();}}} style={{display:'flex',alignItems:'center',gap:13,textAlign:'left',padding:'10px 12px',border:0,borderRadius:11,background:activeTab===id?'linear-gradient(90deg,#0878f9,#1762d6)':'transparent',color:'#fff',fontWeight:activeTab===id?800:650,fontSize:14,cursor:'pointer',boxShadow:activeTab===id?'0 5px 14px #001b4b55':'none',minHeight:48}}><span style={{fontSize:25,width:36,height:36,flex:'0 0 36px',display:'inline-flex',alignItems:'center',justifyContent:'center',textAlign:'center',borderRadius:10,background:({dashboard:'#2563eb',bulk:'#7c3aed',workers:'#0891b2','worker-archive':'#b91c1c','worker-summary':'#0f766e',attendance:'#0d9488','daily-timesheet':'#0284c7','today-present':'#16a34a','monthly-timesheet':'#4f46e5','holiday-management':'#d97706',changepass:'#64748b',sites:'#0ea5e9',departments:'#16a34a',designations:'#9333ea',payroll:'#059669',permissions:'#db2777',annualLeave:'#65a30d','data-cleanup':'#dc2626'}[id]||'#475569'),color:'#fff',boxShadow:'0 2px 7px #0003'}}>{ico}</span><span>{label}</span></button>)}
         <div style={{flex:1,minHeight:12}}/>
         <button onClick={handleLogout} style={{padding:'13px',background:'#dc2626',color:'#fff',border:0,borderRadius:10,fontWeight:800,fontSize:14,cursor:'pointer'}}>⇥ Logout</button>
       </aside>
@@ -7575,7 +7593,7 @@ await handleSingleAttendanceChange(
                     <button onClick={() => handleStartEditWorker(w)} style={{ padding: '5px 10px', backgroundColor: '#0284c7', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '11px' }}>Edit</button>
                   )}
                   {(userRole.is_admin || userRole.can_delete_workers) && (
-                    <button onClick={() => handleDeleteWorker(w.id)} style={{ padding: '5px 10px', backgroundColor: '#dc2626', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '11px' }}>Del</button>
+                    <button onClick={() => handleDeleteWorker(w.id)} style={{ padding: '5px 10px', backgroundColor: '#dc2626', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '11px' }}>Archive</button>
                   )}
                 </div>
               </td>
@@ -7586,7 +7604,26 @@ await handleSingleAttendanceChange(
     </div>
   </div>
 )}
-       
+
+
+{/* DELETED WORKERS ARCHIVE — admin only */}
+{activeTab === 'worker-archive' && userRole.is_admin && (
+  <div style={{background:'#fff',padding:22,borderRadius:12,boxShadow:'0 1px 4px #0001',overflowX:'auto'}}>
+    <h3 style={{margin:'0 0 8px',color:'#991b1b'}}>▣ Deleted Workers Archive</h3>
+    <p style={{margin:'0 0 16px',color:'#64748b',fontSize:13}}>Archived workers are excluded from Daily Timesheet, Monthly Timesheet and active worker calculations. Their existing attendance and salary history remains in the database.</p>
+    <div style={{fontWeight:800,marginBottom:12}}>Archived Workers: {archivedWorkers.length}</div>
+    {archivedWorkers.length === 0 ? <div style={{padding:24,textAlign:'center',color:'#64748b',background:'#f8fafc',borderRadius:8}}>No deleted workers in archive.</div> : (
+      <table style={{width:'100%',borderCollapse:'collapse',fontSize:13,minWidth:620}}>
+        <thead><tr style={{background:'#fee2e2',textAlign:'left'}}>{['S.No','Worker ID','Name','Department','Designation','Actions'].map(h=><th key={h} style={{padding:10}}>{h}</th>)}</tr></thead>
+        <tbody>{archivedWorkers.map((w,i)=><tr key={w.id} style={{borderBottom:'1px solid #e2e8f0'}}>
+          <td style={{padding:10}}>{i+1}</td><td style={{padding:10,fontWeight:700}}>#{w.worker_id || w.id}</td><td style={{padding:10,fontWeight:700}}>{w.name}</td><td style={{padding:10}}>{w.department || '—'}</td><td style={{padding:10}}>{w.designation || '—'}</td>
+          <td style={{padding:10,whiteSpace:'nowrap'}}><button type="button" onClick={()=>handleRestoreWorker(w.id)} style={{padding:'7px 11px',marginRight:6,border:0,borderRadius:6,background:'#15803d',color:'#fff',fontWeight:700,cursor:'pointer'}}>Restore</button><button type="button" onClick={()=>handlePermanentDeleteArchivedWorker(w)} style={{padding:'7px 11px',border:0,borderRadius:6,background:'#b91c1c',color:'#fff',fontWeight:700,cursor:'pointer'}}>Permanent Delete</button></td>
+        </tr>)}</tbody>
+      </table>
+    )}
+  </div>
+)}
+
 {/* TAB 4: TIMESHEET */}
 {activeTab === 'attendance' &&
  (userRole.is_admin || userRole.can_view_timesheet || userRole.can_edit_timesheet) &&
